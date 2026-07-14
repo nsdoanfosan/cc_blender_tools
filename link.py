@@ -8,7 +8,7 @@ import os, socket, time, select, struct, json, copy, shutil, tempfile
 from mathutils import Vector, Quaternion, Matrix, Color, Euler
 from . import (rlx, importer, exporter, facerig, bones, geom, colorspace,
                world, rigging, rigutils, drivers, modifiers,
-               cc, jsonutils, utils, vars)
+               cc, jsonutils, utils, vars, kimodo_integration)
 from typing import Tuple, List
 import textwrap
 
@@ -1961,7 +1961,8 @@ class LinkService():
             self.receive_request(data)
 
         elif op_code == OpCodes.CONFIRM:
-            self.receive_confirm(data)
+            if not kimodo_integration.receive_confirm(data):
+                self.receive_confirm(data)
 
     def service_start(self, host, port):
         if not self.is_listening:
