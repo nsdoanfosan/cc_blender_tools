@@ -62,6 +62,7 @@ if "bpy" in locals():
     importlib.reload(proportion)
     importlib.reload(iconutils)
     importlib.reload(rlx)
+    importlib.reload(kimodo_integration)
 
 import bpy
 
@@ -111,6 +112,7 @@ from . import link
 from . import proportion
 from . import iconutils
 from . import rlx
+from . import kimodo_integration
 
 
 bl_info = {

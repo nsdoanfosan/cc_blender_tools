@@ -1,4 +1,11 @@
 # CC/iC Blender Tools (Installed in Blender)
+
+> **Kimodo integration fork (modified 2026-07-14):** This fork adds a small
+> GPLv3 orchestration API that requests the single avatar selected in iClone,
+> identifies the imported CC rig, and lets Kimodo Blender Bridge run the
+> official Data Link target-import and sequence-transfer workflow as one action.
+> Upstream CC/iC functionality remains unchanged.
+
 An add-on for importing and automatically setting up materials for Character Creator 3, 4 & 5 and iClone 7 & 8 character exports.
 
 Using Blender in the Character Creator pipeline can often feel like hitting a brick wall. Spending potentially hours having to get the import settings correct and setting up the materials often with hundreds of textures.
