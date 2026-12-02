@@ -633,7 +633,7 @@ def rename_vertex_groups(cc3_rig, rigify_rig, vertex_groups, acc_vertex_group_ma
     utils.log_indent()
 
     obj : bpy.types.Object
-    for obj in rigify_rig.children:
+    for obj in utils.get_child_meshes(rigify_rig):
 
         utils.log_info(f"Remapping groups for: {obj.name}")
 
@@ -812,10 +812,6 @@ def map_face_bones(cc3_rig, meta_rig, cc3_head_bone):
     """Map positions of special face bones.
     """
 
-    obj : bpy.types.Object = None
-    for child in cc3_rig.children:
-        if child.name.lower().endswith("base_eye"):
-            obj = child
     length = 0.375
 
     if rigutils.edit_rig(meta_rig):
@@ -1539,8 +1535,12 @@ def reparent_to_rigify(self, chr_cache, cc3_rig, rigify_rig, bone_mapping):
         # first move rigidbody colliders over
         rigidbody.convert_colliders_to_rigify(chr_cache, cc3_rig, rigify_rig, bone_mapping)
 
-        for obj in cc3_rig.children:
-            if utils.object_exists_is_mesh(obj) and obj.parent == cc3_rig:
+        for obj in utils.get_child_objects(cc3_rig):
+
+            if obj == cc3_rig:
+                continue
+
+            if obj.parent == cc3_rig: # reparent only if direct parent was rig, sub children should follow these
 
                 hidden = not obj.visible_get()
                 if hidden:
@@ -1557,6 +1557,8 @@ def reparent_to_rigify(self, chr_cache, cc3_rig, rigify_rig, bone_mapping):
                     is_face_object(obj_cache, obj) and
                     obj.name != "CC_Base_Tongue"):
 
+                    utils.log_info(f"Reparenting (face object with weights): {obj.name}")
+
                     obj_result = try_parent_auto(chr_cache, rigify_rig, obj)
                     if obj_result < result:
                         result = obj_result
@@ -1565,6 +1567,8 @@ def reparent_to_rigify(self, chr_cache, cc3_rig, rigify_rig, bone_mapping):
 
                     if utils.try_select_object(rigify_rig) and utils.set_active_object(rigify_rig):
                         bpy.ops.object.parent_set(type = "OBJECT", keep_transform = True)
+
+                    utils.log_info(f"Reparenting: {obj.name}")
 
                     arm_mod: bpy.types.ArmatureModifier = modifiers.get_armature_modifier(obj, create=True, armature=rigify_rig)
                     if arm_mod:
@@ -1612,10 +1616,10 @@ def clean_up(chr_cache, cc3_rig, rigify_rig, meta_rig, remove_meta = False):
 
 
 def is_face_object(obj_cache, obj):
-    if obj and obj.type == "MESH":
+    if utils.object_exists_is_mesh(obj):
         if obj_cache and obj_cache.object_type in rigify_mapping_data.BODY_TYPES:
             return True
-        if obj.data.shape_keys and obj.data.shape_keys.key_blocks:
+        if utils.object_has_shape_keys(obj):
             for shape_key in obj.data.shape_keys.key_blocks:
                 if shape_key.name in rigify_mapping_data.FACE_TEST_SHAPEKEYS:
                     return True
@@ -1630,11 +1634,10 @@ def is_face_def_bone(bvg):
 
 
 def has_facial_expression_shape_keys(obj):
-    if obj and obj.type == "MESH":
-        if obj.data.shape_keys and obj.data.shape_keys.key_blocks:
-            for shape_key in obj.data.shape_keys.key_blocks:
-                if shape_key.name in rigify_mapping_data.FACE_TEST_SHAPEKEYS:
-                    return True
+    if utils.object_has_shape_keys(obj):
+        for shape_key in obj.data.shape_keys.key_blocks:
+            if shape_key.name in rigify_mapping_data.FACE_TEST_SHAPEKEYS:
+                return True
     return False
 
 
@@ -2945,8 +2948,10 @@ def adv_bake_retarget_to_rigify(op, chr_cache, source_rig, source_action):
                 elif bones.is_bone_in_collections(rigify_rig, bone, EXTRA_COLLECTIONS, EXTRA_GROUPS):
                     bones.select_bone(rigify_rig, bone, True)
 
+            # NOTE: shape keys are now copied directly into the baked animation when retargeting
+            # see: rigutils.copy_action_shape_key_channels()
             shape_key_objects = []
-            #for child in source_rig.children:
+            #for child in utils.get_child_meshes(source_rig):
             #    if utils.object_has_shape_keys(child):
             #        shape_key_objects.append(child)
 
@@ -2954,8 +2959,7 @@ def adv_bake_retarget_to_rigify(op, chr_cache, source_rig, source_action):
                                                             source_rig, source_action,
                                                             shape_key_objects,
                                                             False, True,
-                                                            motion_id="Retarget",
-                                                            use_fast_proxies=True)[0]
+                                                            motion_id="Retarget")[0]
 
         # remove retargeting rig (and temp shape key actions)
         adv_retarget_remove_pair(op, chr_cache)
@@ -3005,7 +3009,7 @@ def adv_bake_NLA_to_rigify(op, chr_cache, motion_id=None, motion_prefix=None):
 
         shape_key_objects = []
         if prefs.rigify_bake_shape_keys:
-            for child in rigify_rig.children:
+            for child in utils.get_child_meshes(rigify_rig):
                 if utils.object_has_shape_keys(child):
                     shape_key_objects.append(child)
 
@@ -3141,7 +3145,7 @@ def get_extension_export_bones(export_rig):
     return accessory_bones, def_bones
 
 
-def clear_drivers_and_constraints(rig):
+def clear_drivers_and_constraints(rig, clear_child_objects=True, objects=None):
     # remove all drivers
     if rigutils.select_rig(rig):
         bones.clear_drivers(rig)
@@ -3151,6 +3155,12 @@ def clear_drivers_and_constraints(rig):
         for pose_bone in rig.pose.bones:
             bones.clear_constraints(rig, pose_bone.name)
             pose_bone.custom_shape = None
+
+    if clear_child_objects:
+        if objects is None:
+            objects = utils.get_child_objects(rig, include_parent=False)
+        for obj in objects:
+            bones.clear_drivers(obj)
 
 
 def generate_export_rig(chr_cache, use_t_pose=False, t_pose_action=None,
@@ -3187,9 +3197,9 @@ def generate_export_rig(chr_cache, use_t_pose=False, t_pose_action=None,
     if accessory_def_bones:
         export_bones.extend(accessory_def_bones)
 
-    clear_drivers_and_constraints(export_rig)
+    clear_drivers_and_constraints(export_rig, clear_child_objects=False)
 
-    bind_pose_is_a_pose = False
+    bind_pose_is_A_pose = False
     layer = 0
 
     utils.object_mode()
@@ -3214,7 +3224,7 @@ def generate_export_rig(chr_cache, use_t_pose=False, t_pose_action=None,
         upper_arm_l = edit_bones['DEF-upper_arm.L']
         world_x = Vector((1, 0, 0))
         if world_x.dot(upper_arm_l.y_axis) < 0.9:
-            bind_pose_is_a_pose = True
+            bind_pose_is_A_pose = True
 
         for export_def in EXPORT_RIG:
             bone_name = export_def[0]
@@ -3334,12 +3344,14 @@ def generate_export_rig(chr_cache, use_t_pose=False, t_pose_action=None,
     if use_t_pose and rigutils.pose_rig(export_rig):
 
         # add t-pose action to armature
+        t_pose_slot = None
         if t_pose_action:
-            utils.safe_set_action(export_rig, t_pose_action)
+            t_pose_slot, t_pose_channel = rigutils.add_action_ob_slot_channelbag(t_pose_action, export_rig, reuse=True)
+            utils.safe_set_action(export_rig, t_pose_action, slot=t_pose_slot)
 
         bones.select_all_bones(export_rig, select=True, clear_active=True)
 
-        if bind_pose_is_a_pose:
+        if bind_pose_is_A_pose:
             angle = 30.0 * math.pi / 180.0
             if bone_naming == "METARIG":
                 left_arm_name = "upper_arm.L"
@@ -3451,8 +3463,7 @@ def adv_bake_rigify_for_export(chr_cache, export_rig, objects, accessory_map):
                                                                     None, None,
                                                                     motion_objects,
                                                                     True, True,
-                                                                    motion_id="Export",
-                                                                    use_fast_proxies=True)
+                                                                    motion_id="Export")
 
     # restore ik stretch settings
     rigutils.restore_ik_stretch(ik_store)
@@ -3505,6 +3516,7 @@ def prep_rigify_export(chr_cache, bake_animation, baked_actions: list,
                                                                        t_pose_action=t_pose_action,
                                                                        link_target=False,
                                                                        bone_naming=bone_naming)
+
     export_rig.location = (0,0,0)
     utils.set_transform_rotation(export_rig, Euler((0,0,0)))
 
@@ -3525,14 +3537,14 @@ def prep_rigify_export(chr_cache, bake_animation, baked_actions: list,
                 baked_actions.append(t_pose_action)
 
             # bake current timeline animation to export rig
-            action = None
+            rig_action = None
             key_actions = {}
             if bake_animation:
                 utils.log_info(f"Baking NLA timeline to export rig...")
-                action, key_actions = adv_bake_rigify_for_export(chr_cache, export_rig, objects, accessory_map)
-                rig_action, rig_slot = utils.safe_get_action_slot(export_rig)
-                action.name = action_name
-                baked_actions.append(action)
+                rig_action, key_actions = adv_bake_rigify_for_export(chr_cache, export_rig, objects, accessory_map)
+                rig_slot = utils.safe_get_action_slot(export_rig)[1]
+                rig_action.name = action_name
+                baked_actions.append(rig_action)
                 export_rig: bpy.types.Object = chr_cache.rig_export_rig
                 for key_action in key_actions.values():
                     if key_action:
@@ -3541,19 +3553,20 @@ def prep_rigify_export(chr_cache, bake_animation, baked_actions: list,
             utils.safe_set_action(export_rig, None)
 
             # push baked armature action to NLA strip
-            if bake_animation and action:
-                utils.log_info(f"Adding {action.name} to NLA strips")
+            if bake_animation and rig_action:
+                utils.log_info(f"Adding OBJECT action {rig_action.name} to NLA strips")
                 track = export_rig.animation_data.nla_tracks.new()
-                track.name = action.name
-                strip = track.strips.new(action.name, int(action.frame_range[0]), action)
+                track.name = rig_action.name
+                strip = track.strips.new(rig_action.name, int(rig_action.frame_range[0]), rig_action)
                 strip.action_slot = rig_slot
-                strip.action_frame_start = int(action.frame_range[0])
-                strip.action_frame_end = int(action.frame_range[1])
+                strip.action_frame_start = int(rig_action.frame_range[0])
+                strip.action_frame_end = int(rig_action.frame_range[1])
+                utils.safe_set_action(export_rig, None)
 
             # reparent the child objects to the export rig
             clones = []
-            for child in rigify_rig.children:
-                if objects and child not in objects:
+            for child in utils.get_child_objects(rigify_rig):
+                if child == rigify_rig or (objects and child not in objects):
                     continue
                 obj_name = child.name
                 mesh_name = child.data.name
@@ -3563,7 +3576,8 @@ def prep_rigify_export(chr_cache, bake_animation, baked_actions: list,
                 clone.name = obj_name
                 child.data.name = f"{mesh_name}_{clone_id}"
                 clone.data.name = mesh_name
-                clone.parent = export_rig
+                if child.parent == rigify_rig: # reparent only if direct parent was rigify_rig
+                    clone.parent = export_rig
                 clones.append(clone)
                 mod = modifiers.get_object_modifier(clone, "ARMATURE")
                 if mod:
@@ -3571,14 +3585,22 @@ def prep_rigify_export(chr_cache, bake_animation, baked_actions: list,
                 rename_to_unity_vertex_groups(clone, vertex_group_map)
                 if utils.object_has_shape_keys(clone):
                     key_action, key_slot = utils.safe_get_action_slot(clone.data.shape_keys)
-                    rigutils.reset_nla_tracks(clone)
-                    utils.log_info(f"Adding {key_action.name} to NLA strips")
-                    track = clone.data.shape_keys.animation_data.nla_tracks.new()
-                    track.name = action.name
-                    strip = track.strips.new(action.name, int(key_action.frame_range[0]), key_action)
-                    strip.action_slot = key_slot
-                    strip.action_frame_start = int(key_action.frame_range[0])
-                    strip.action_frame_end = int(key_action.frame_range[1])
+                    if key_action and key_slot:
+                        rigutils.reset_nla_tracks(clone)
+                        utils.log_info(f"Adding KEY action {key_action.name} to NLA strips")
+                        track = clone.data.shape_keys.animation_data.nla_tracks.new()
+                        track.name = key_action.name
+                        strip = track.strips.new(key_action.name, int(key_action.frame_range[0]), key_action)
+                        strip.action_slot = key_slot
+                        strip.action_frame_start = int(key_action.frame_range[0])
+                        strip.action_frame_end = int(key_action.frame_range[1])
+                    else:
+                        utils.log_info(f"No KEY action on: {clone.name}")
+                    utils.safe_set_action(clone.data.shape_keys, None)
+
+            # Ensure drivers and contraints are cleared from export rig
+            # (otherwise it locks to the animation on the Rigify Rig)
+            clear_drivers_and_constraints(export_rig, clear_child_objects=True, objects=clones)
 
     rigutils.select_rig(export_rig)
     export_objects = [export_rig] + clones
@@ -3591,21 +3613,20 @@ def get_motion_export_objects(objects):
         for obj in objects:
             if utils.object_exists_is_armature(obj):
                 motion_objects.append(obj)
-            elif utils.object_exists_is_mesh(obj):
-                if utils.object_has_shape_keys(obj):
-                    #action = utils.safe_get_action(obj.data.shape_keys)
-                    #include = False
-                    #if action:
-                    #    # if there is a shape key action on this mesh, include it
-                    #    include = True
-                    #else:
-                    #    # if no action, but shape keys are set, include it
-                    #    for key in obj.data.shape_keys.key_blocks:
-                    #        if key.value != 0.0:
-                    #            include = True
-                    #            break
-                    #if include:
-                    motion_objects.append(obj)
+            elif utils.object_exists_has_shape_keys(obj):
+                #action = utils.safe_get_action(obj.data.shape_keys)
+                #include = False
+                #if action:
+                #    # if there is a shape key action on this mesh, include it
+                #    include = True
+                #else:
+                #    # if no action, but shape keys are set, include it
+                #    for key in obj.data.shape_keys.key_blocks:
+                #        if key.value != 0.0:
+                #            include = True
+                #            break
+                #if include:
+                motion_objects.append(obj)
     return motion_objects
 
 
@@ -3646,7 +3667,7 @@ def finish_rigify_export(chr_cache, export_rig, export_actions,
     rigify_rig = chr_cache.get_armature()
 
     # un-reparent the child objects
-    #for child in export_rig.children:
+    #for child in utils.get_child_objects(export_rig):
     #    if objects and child not in objects:
     #        continue
     #    child.parent = rigify_rig
@@ -3672,6 +3693,7 @@ def finish_rigify_export(chr_cache, export_rig, export_actions,
     for obj in objects:
         if utils.object_exists(obj):
             original_obj_name = obj.name
+            is_mesh = obj.type == "MESH"
             cloned_obj_name = f"{original_obj_name}_{clone_id}"
             original_mesh_name = obj.data.name
             cloned_mesh_name = f"{original_mesh_name}_{clone_id}"
@@ -3679,6 +3701,7 @@ def finish_rigify_export(chr_cache, export_rig, export_actions,
                 utils.delete_object(obj)
             if cloned_obj_name in bpy.data.objects:
                 bpy.data.objects[cloned_obj_name].name = original_obj_name
+            if is_mesh and cloned_mesh_name in bpy.data.meshes:
                 bpy.data.meshes[cloned_mesh_name].name = original_mesh_name
 
 
@@ -3690,7 +3713,6 @@ def bake_rig_animation(chr_cache, rig, source_rig, source_action,
                        shape_key_objects,
                        clear_constraints, limit_view_layer,
                        motion_id="Bake", motion_prefix="",
-                       use_random_id=True,
                        use_fast_proxies=False):
     """Bakes the current animation timeline on the supplied rig.
     """
@@ -3720,16 +3742,15 @@ def bake_rig_animation(chr_cache, rig, source_rig, source_action,
         # turn off character physics
         physics_objects = physics.disable_physics(chr_cache)
 
-        # use fast proxies
+        # use fast proxies,
+        # NOTE: no longer needed.
         store = None
         if use_fast_proxies and shape_key_objects:
             store = rigutils.apply_fast_key_proxies(shape_key_objects)
-            # or turn every mesh into a fast proxy?
-            #store = rigutils.apply_fast_key_proxies()
 
         # limit view layer (bakes faster)
         if limit_view_layer:
-            tmp_collection, layer_collections, to_hide = utils.limit_view_layer_to_collection("TMP_BAKE", rig, source_rig, shape_key_objects)
+            tmp_collection, layer_collections, to_hide = utils.limit_view_layer_to_collection("TMP_BAKE", rig, source_rig)#, shape_key_objects)
 
         utils.set_active_object(rig)
         utils.set_mode("POSE")
@@ -3747,8 +3768,8 @@ def bake_rig_animation(chr_cache, rig, source_rig, source_action,
 
         utils.object_mode()
 
-        if use_fast_proxies and store:
-            rigutils.restore_fast_key_proxies(store)
+        #if use_fast_proxies and store:
+        #    rigutils.restore_fast_key_proxies(store)
 
         # armature action
         baked_action = utils.safe_get_action(rig)
@@ -3782,7 +3803,7 @@ def bake_shape_key_animation(rig, objects):
     prefs = vars.prefs()
     rig_action, rig_slot = utils.safe_get_action_slot(rig)
     shape_key_actions = {}
-    shape_key_objects = [ o for o in objects if o.type == "MESH" and utils.object_has_shape_keys(o) ]
+    shape_key_objects = [ o for o in objects if utils.object_exists_has_shape_keys(o) ]
     object_names = [ o.name for o in shape_key_objects ]
 
     if shape_key_objects:
@@ -3816,23 +3837,23 @@ def bake_shape_key_animation(rig, objects):
         # write actions/slots and fcurves for the shape key key-frames
         for obj in shape_key_objects:
             if prefs.use_action_slots():
-                slot, channelbag = rigutils.add_action_key_slot_channelbag(rig_action, obj, reuse=True, clear=True)
-                utils.safe_set_action(obj.data.shape_keys, rig_action, create=True, slot=slot)
+                obj_slot, obj_channelbag = rigutils.add_action_key_slot_channelbag(rig_action, obj, reuse=True, clear=True)
+                utils.safe_set_action(obj.data.shape_keys, rig_action, create=True, slot=obj_slot)
                 key_cache = frame_cache[obj.name]
                 for key_name, cache_data in key_cache.items():
                     data_path = f"key_blocks[\"{key_name}\"].value"
-                    fcurve: bpy.types.FCurve = channelbag.fcurves.new(data_path)
+                    fcurve: bpy.types.FCurve = obj_channelbag.fcurves.new(data_path)
                     fcurve.keyframe_points.add(num_frames)
                     fcurve.keyframe_points.foreach_set("co", cache_data)
                     rigutils.reset_fcurve_interpolation(fcurve)
             else:
                 key_action = bpy.data.actions.new("Key")
-                slot, channelbag = rigutils.add_action_key_slot_channelbag(key_action, obj, reuse=True, clear=True)
-                utils.safe_set_action(obj.data.shape_keys, key_action)
+                key_slot, key_channelbag = rigutils.add_action_key_slot_channelbag(key_action, obj, reuse=True, clear=True)
+                utils.safe_set_action(obj.data.shape_keys, key_action, slot=key_slot)
                 key_cache = frame_cache[obj.name]
                 for key_name, cache_data in key_cache.items():
                     data_path = f"key_blocks[\"{key_name}\"].value"
-                    fcurve: bpy.types.FCurve = channelbag.fcurves.new(data_path)
+                    fcurve: bpy.types.FCurve = key_channelbag.fcurves.new(data_path)
                     fcurve.keyframe_points.add(num_frames)
                     fcurve.keyframe_points.foreach_set("co", cache_data)
                     rigutils.reset_fcurve_interpolation(fcurve)
@@ -4313,9 +4334,9 @@ class CC3Rigifier(bpy.types.Operator):
                 if bpy.context.selected_objects:
                     obj = rig = None
                     for o in bpy.context.selected_objects:
-                        if o.type == "ARMATURE":
+                        if utils.object_exists_is_armature(o):
                             rig = o
-                        elif o.type == "MESH":
+                        elif utils.object_exists_is_mesh(o):
                             obj = o
                     if rig and obj:
                         report_uv_face_targets(obj, rig)
