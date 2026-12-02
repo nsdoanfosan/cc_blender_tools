@@ -25,3 +25,21 @@ The matching Reallusion plugin is kept at
 `C:\Users\PARK\Documents\GitHub\reallusion-iclone-blender-pipeline`, version
 2.4.4. The Blender and Reallusion repositories must both be deployed for a
 paired Data Link update.
+
+### Character round-trip from the command line
+
+From this repository, supply a standard CC/iClone character FBX and its adjacent
+JSON export. Keep the FBX key, profiles and exported texture directories beside
+the FBX when testing those inputs.
+
+```powershell
+python tests/run_blender_roundtrip.py 'D:\Exports\Example\Example.fbx' --blender 'C:\Program Files\Blender Foundation\Blender 5.2\blender.exe'
+```
+
+For a differently named installation, pass `--module <installed-module-name>`.
+The command stages the character package in a temporary directory, imports it
+through CC/iC Tools, exports a new FBX and JSON, and reimports the FBX. It
+compares bone names and the mesh, vertex, shape key and material counts. A
+supplied FBX key must match the output byte-for-byte. Success prints
+`CC_ROUNDTRIP_PASS` with counts. Failure returns a nonzero exit code. The
+factory session uses temporary preferences and the wrapper removes its files.
