@@ -19,7 +19,7 @@ import os
 import bpy
 from mathutils import Vector, Quaternion, Matrix, Euler
 
-from . import colorspace, world, meshutils, nodeutils, rigidbody, physics, modifiers, utils, vars
+from . import colorspace, world, lib, meshutils, nodeutils, rigidbody, physics, modifiers, utils, vars
 
 
 def add_target(name, container, location):
@@ -269,17 +269,73 @@ def camera_auto_target(camera, target):
 
 def get_compositor_tree(context) -> bpy.types.NodeGroup:
     if utils.B500():
-        if context.scene.compositing_node_group:
-            return context.scene.compositing_node_group
-        tree = bpy.data.node_groups.new("Compositor Bake", "CompositorNodeTree")
-        context.scene.compositing_node_group = tree
-        return tree
+        COMPOSITOR_NAME = "RL_Compositor"
+        compositor: bpy.types.NodeGroup = None
+        for node_group in bpy.data.node_groups:
+            if node_group.name == COMPOSITOR_NAME:
+                utils.log_info(f"Found RL Compositor: {node_group.name}")
+                compositor = node_group
+        if not compositor:
+            utils.log_info(f"Creating RL Compositor: {COMPOSITOR_NAME}")
+            compositor = bpy.data.node_groups.new(COMPOSITOR_NAME, "CompositorNodeTree")
+        context.scene.compositing_node_group = compositor
+        compositor["rl_compositor"] = True
+        return compositor
     else:
         context.scene.use_nodes = True
         return context.scene.node_tree
 
 
 def compositor_setup(context):
+    if not utils.B500():
+        compositor_setup_old(context)
+        return
+
+    tree: bpy.types.NodeGroup = get_compositor_tree(context)
+
+    nodes = tree.nodes
+    links = tree.links
+    nodes.clear()
+    rlayers_node = nodeutils.make_shader_node(nodes, "CompositorNodeRLayers")
+    output_node = nodeutils.make_shader_node(nodes, "NodeGroupOutput")
+    tree.interface.clear()
+    tree.interface.new_socket(name="Image", in_out="OUTPUT", socket_type="NodeSocketColor")
+    compositor_group = lib.get_node_group("RL_Post_Compositor", lib_file=lib.LIB500)
+    group_node = nodeutils.make_compositor_node_group_node(nodes, compositor_group, "RL Compositor", "RL_Post_Compositor")
+
+    rlayers_node.location = (-760,40)
+    output_node.location = (300,0)
+    group_node.location = (-300,300)
+    group_node["rl_compositor_group"] = True
+
+    nodeutils.link_nodes(links, rlayers_node, "Image", group_node, "Image")
+    nodeutils.link_nodes(links, group_node, "Image", output_node, "Image")
+
+    for node in nodes:
+        if node.type == "R_LAYERS":# and node.name == "RL_Render_Layers":
+            render_layers_node: bpy.types.CompositorNodeRLayers = node
+            bpy
+            render_layers_node.scene = context.scene
+            try:
+                if not render_layers_node.layer:
+                    render_layers_node.layer = context.scene.view_layers[0].name
+            except:
+                utils.log_warn(f"Unable to set compositor render layer!")
+        if "RL_Post_Compositor" in node.name:
+            for i, socket in enumerate(node.outputs):
+                for interface in node.node_tree.interface.items_tree:
+                    if interface.name == socket.name:
+                        try:
+                            socket.default_value = interface.default_value
+                        except:
+                            ...
+
+    shading = utils.get_view_3d_shading(context)
+    if shading:
+        shading.use_scene_world_render = True
+
+
+def compositor_setup_old(context):
     context = vars.get_context(context)
     tree = get_compositor_tree(context)
 
@@ -388,7 +444,7 @@ def setup_scene_default(context, scene_type):
                 context.scene.cycles.transparent_max_bounces = 100
 
 
-            remove_all_lights(False)
+            remove_all_lights()
             restore_hidden_camera()
 
             key1 = add_point_light("Light", None,
@@ -409,7 +465,7 @@ def setup_scene_default(context, scene_type):
 
         elif scene_type == "MATCAP":
 
-            remove_all_lights(False)
+            remove_all_lights()
             restore_hidden_camera()
 
             if shading:
@@ -444,12 +500,12 @@ def setup_scene_default(context, scene_type):
                 context.scene.eevee.use_ssr_refraction = True
             context.scene.eevee.bokeh_max_size = 32.0
             view_transform = prefs.lighting_use_look if utils.B400() else "Filmic"
-            colorspace.set_view_settings(view_transform, "Medium Contrast",
+            colorspace.set_view_settings(view_transform, "Medium High Contrast",
                                          1.0, 0.5)
             if context.scene.cycles.transparent_max_bounces < 100:
                 context.scene.cycles.transparent_max_bounces = 100
 
-            remove_all_lights(False)
+            remove_all_lights()
             restore_hidden_camera()
             container = add_light_container()
 
@@ -540,7 +596,7 @@ def setup_scene_default(context, scene_type):
             if context.scene.cycles.transparent_max_bounces < 100:
                 context.scene.cycles.transparent_max_bounces = 100
 
-            remove_all_lights(False)
+            remove_all_lights()
             restore_hidden_camera()
             container = add_light_container()
 
@@ -604,7 +660,7 @@ def setup_scene_default(context, scene_type):
                 context.scene.eevee.use_bokeh_jittered = True
                 context.scene.world.use_sun_shadow = True
                 context.scene.world.use_sun_shadow_jitter = True
-                context.scene.world.sun_threshold = 0.1
+                context.scene.world.sun_threshold = 2.5
             else:
                 context.scene.eevee.use_gtao = True
                 context.scene.eevee.gtao_distance = 0.200
@@ -618,12 +674,12 @@ def setup_scene_default(context, scene_type):
                 context.scene.eevee.use_ssr_refraction = False
             context.scene.eevee.bokeh_max_size = 100.000
             view_transform = prefs.lighting_use_look if utils.B400() else "Filmic"
-            colorspace.set_view_settings(view_transform, "Medium Contrast",
+            colorspace.set_view_settings(view_transform, "Medium High Contrast",
                                          0.000, 0.900)
             if context.scene.cycles.transparent_max_bounces < 100:
                 context.scene.cycles.transparent_max_bounces = 100
 
-            remove_all_lights(True)
+            remove_all_lights()
             restore_hidden_camera()
             container = add_light_container()
 
@@ -679,7 +735,7 @@ def setup_scene_default(context, scene_type):
                 context.scene.eevee.use_bokeh_jittered = True
                 context.scene.world.use_sun_shadow = True
                 context.scene.world.use_sun_shadow_jitter = True
-                context.scene.world.sun_threshold = 0.1
+                context.scene.world.sun_threshold = 2.5
             else:
                 context.scene.eevee.use_gtao = True
                 context.scene.eevee.gtao_distance = 0.200
@@ -693,12 +749,12 @@ def setup_scene_default(context, scene_type):
                 context.scene.eevee.use_ssr_refraction = False
             context.scene.eevee.bokeh_max_size = 100.000
             view_transform = prefs.lighting_use_look if utils.B400() else "Filmic"
-            colorspace.set_view_settings(view_transform, "Medium Contrast",
+            colorspace.set_view_settings(view_transform, "Medium High Contrast",
                                          0.000, 1.000)
             if context.scene.cycles.transparent_max_bounces < 100:
                 context.scene.cycles.transparent_max_bounces = 100
 
-            remove_all_lights(True)
+            remove_all_lights()
             restore_hidden_camera()
             container = add_light_container()
 
@@ -753,7 +809,7 @@ def setup_scene_default(context, scene_type):
                 context.scene.eevee.use_bokeh_jittered = True
                 context.scene.world.use_sun_shadow = True
                 context.scene.world.use_sun_shadow_jitter = True
-                context.scene.world.sun_threshold = 0.1
+                context.scene.world.sun_threshold = 2.5
             else:
                 context.scene.eevee.use_gtao = True
                 context.scene.eevee.gtao_distance = 0.200
@@ -767,12 +823,12 @@ def setup_scene_default(context, scene_type):
                 context.scene.eevee.use_ssr_refraction = False
             context.scene.eevee.bokeh_max_size = 100.000
             view_transform = prefs.lighting_use_look if utils.B400() else "Filmic"
-            colorspace.set_view_settings(view_transform, "Medium Contrast",
+            colorspace.set_view_settings(view_transform, "Medium High Contrast",
                                          0.000, 1.000)
             if context.scene.cycles.transparent_max_bounces < 100:
                 context.scene.cycles.transparent_max_bounces = 100
 
-            remove_all_lights(True)
+            remove_all_lights()
             restore_hidden_camera()
             container = add_light_container()
 
@@ -817,7 +873,7 @@ def setup_scene_default(context, scene_type):
                 context.scene.eevee.use_bokeh_jittered = True
                 context.scene.world.use_sun_shadow = True
                 context.scene.world.use_sun_shadow_jitter = True
-                context.scene.world.sun_threshold = 0.1
+                context.scene.world.sun_threshold = 2.5
             else:
                 context.scene.eevee.use_gtao = True
                 context.scene.eevee.gtao_distance = 0.200
@@ -831,12 +887,12 @@ def setup_scene_default(context, scene_type):
                 context.scene.eevee.use_ssr_refraction = False
             context.scene.eevee.bokeh_max_size = 100.000
             view_transform = prefs.lighting_use_look if utils.B400() else "Filmic"
-            colorspace.set_view_settings(view_transform, "Medium Contrast",
+            colorspace.set_view_settings(view_transform, "Medium High Contrast",
                                          0.000, 1.000)
             if context.scene.cycles.transparent_max_bounces < 100:
                 context.scene.cycles.transparent_max_bounces = 100
 
-            remove_all_lights(True)
+            remove_all_lights()
             restore_hidden_camera()
             container = add_light_container()
 
@@ -886,7 +942,7 @@ def setup_scene_default(context, scene_type):
                 context.scene.eevee.use_bokeh_jittered = True
                 context.scene.world.use_sun_shadow = True
                 context.scene.world.use_sun_shadow_jitter = True
-                context.scene.world.sun_threshold = 0.1
+                context.scene.world.sun_threshold = 2.5
             else:
                 context.scene.eevee.use_gtao = True
                 context.scene.eevee.gtao_distance = 0.200
@@ -900,12 +956,12 @@ def setup_scene_default(context, scene_type):
                 context.scene.eevee.use_ssr_refraction = False
             context.scene.eevee.bokeh_max_size = 100.000
             view_transform = prefs.lighting_use_look if utils.B400() else "Filmic"
-            colorspace.set_view_settings(view_transform, "Medium Contrast",
+            colorspace.set_view_settings(view_transform, "Medium High Contrast",
                                          0.000, 1.000)
             if context.scene.cycles.transparent_max_bounces < 100:
                 context.scene.cycles.transparent_max_bounces = 100
 
-            remove_all_lights(True)
+            remove_all_lights()
             restore_hidden_camera()
             container = add_light_container()
 
@@ -960,7 +1016,7 @@ def setup_scene_default(context, scene_type):
                 context.scene.eevee.use_bokeh_jittered = True
                 context.scene.world.use_sun_shadow = True
                 context.scene.world.use_sun_shadow_jitter = True
-                context.scene.world.sun_threshold = 0.1
+                context.scene.world.sun_threshold = 2.5
             else:
                 context.scene.eevee.use_gtao = True
                 context.scene.eevee.gtao_distance = 0.200
@@ -974,12 +1030,12 @@ def setup_scene_default(context, scene_type):
                 context.scene.eevee.use_ssr_refraction = False
             context.scene.eevee.bokeh_max_size = 100.000
             view_transform = prefs.lighting_use_look if utils.B400() else "Filmic"
-            colorspace.set_view_settings(view_transform, "Medium Contrast",
+            colorspace.set_view_settings(view_transform, "Medium High Contrast",
                                          0.000, 1.000)
             if context.scene.cycles.transparent_max_bounces < 100:
                 context.scene.cycles.transparent_max_bounces = 100
 
-            remove_all_lights(True)
+            remove_all_lights()
             restore_hidden_camera()
             container = add_light_container()
 
@@ -1046,12 +1102,12 @@ def setup_scene_default(context, scene_type):
                 context.scene.eevee.use_ssr_refraction = True
             context.scene.eevee.bokeh_max_size = 32.0
             view_transform = prefs.lighting_use_look if utils.B400() else "Filmic"
-            colorspace.set_view_settings(view_transform, "Medium Contrast",
+            colorspace.set_view_settings(view_transform, "Medium High Contrast",
                                          0.5, 0.6000000238418579)
             if context.scene.cycles.transparent_max_bounces < 100:
                 context.scene.cycles.transparent_max_bounces = 100
 
-            remove_all_lights(False)
+            remove_all_lights()
             restore_hidden_camera()
             container = add_light_container()
 
@@ -1122,12 +1178,12 @@ def setup_scene_default(context, scene_type):
                 context.scene.eevee.use_ssr_refraction = True
             context.scene.eevee.bokeh_max_size = 32.0
             view_transform = prefs.lighting_use_look if utils.B400() else "Filmic"
-            colorspace.set_view_settings(view_transform, "Medium Contrast",
+            colorspace.set_view_settings(view_transform, "Medium High Contrast",
                                          0.800000011920929, 0.550000011920929)
             if context.scene.cycles.transparent_max_bounces < 100:
                 context.scene.cycles.transparent_max_bounces = 100
 
-            remove_all_lights(False)
+            remove_all_lights()
             restore_hidden_camera()
             container = add_light_container()
 
@@ -1223,11 +1279,11 @@ def setup_scene_default(context, scene_type):
                 context.scene.eevee.use_ssr_refraction = True
             context.scene.eevee.bokeh_max_size = 32
             view_transform = prefs.lighting_use_look if utils.B400() else "Filmic"
-            colorspace.set_view_settings(view_transform, "Medium Contrast", 0.5, 0.6)
+            colorspace.set_view_settings(view_transform, "Medium High Contrast", 0.5, 0.6)
             if context.scene.cycles.transparent_max_bounces < 100:
                 context.scene.cycles.transparent_max_bounces = 100
 
-            remove_all_lights(False)
+            remove_all_lights()
             restore_hidden_camera()
             container = add_light_container()
 
@@ -1342,12 +1398,12 @@ def setup_scene_default(context, scene_type):
                 context.scene.eevee.use_ssr_refraction = True
             context.scene.eevee.bokeh_max_size = 32.0
             view_transform = prefs.lighting_use_look if utils.B400() else "Filmic"
-            colorspace.set_view_settings(view_transform, "Medium Contrast",
+            colorspace.set_view_settings(view_transform, "Medium High Contrast",
                                          0.550000011920929, 0.6000000238418579)
             if context.scene.cycles.transparent_max_bounces < 100:
                 context.scene.cycles.transparent_max_bounces = 100
 
-            remove_all_lights(False)
+            remove_all_lights()
             restore_hidden_camera()
             container = add_light_container()
 
@@ -1474,11 +1530,11 @@ def setup_scene_default(context, scene_type):
                 context.scene.eevee.use_ssr_refraction = True
             context.scene.eevee.bokeh_max_size = 32
             view_transform = prefs.lighting_use_look if utils.B400() else "Filmic"
-            colorspace.set_view_settings(view_transform, "Medium Contrast", 0.0, 0.8)
+            colorspace.set_view_settings(view_transform, "Medium High Contrast", 0.0, 0.8)
             if context.scene.cycles.transparent_max_bounces < 100:
                 context.scene.cycles.transparent_max_bounces = 100
 
-            remove_all_lights(False)
+            remove_all_lights()
             restore_hidden_camera()
             container = add_light_container()
 
@@ -1585,12 +1641,12 @@ def setup_scene_default(context, scene_type):
                 context.scene.eevee.use_ssr_refraction = True
             context.scene.eevee.bokeh_max_size = 32.0
             view_transform = prefs.lighting_use_look if utils.B400() else "Filmic"
-            colorspace.set_view_settings(view_transform, "Medium Contrast",
+            colorspace.set_view_settings(view_transform, "Medium High Contrast",
                                          0.0, 0.75)
             if context.scene.cycles.transparent_max_bounces < 100:
                 context.scene.cycles.transparent_max_bounces = 100
 
-            remove_all_lights(False)
+            remove_all_lights()
             restore_hidden_camera()
             container = add_light_container()
 
@@ -1696,12 +1752,12 @@ def setup_scene_default(context, scene_type):
                 context.scene.eevee.use_ssr_refraction = True
             context.scene.eevee.bokeh_max_size = 32.0
             view_transform = prefs.lighting_use_look if utils.B400() else "Filmic"
-            colorspace.set_view_settings(view_transform, "Medium Contrast",
+            colorspace.set_view_settings(view_transform, "Medium High Contrast",
                                          0.5, 0.6)
             if context.scene.cycles.transparent_max_bounces < 100:
                 context.scene.cycles.transparent_max_bounces = 100
 
-            remove_all_lights(False)
+            remove_all_lights()
             restore_hidden_camera()
             container = add_light_container()
 
@@ -1806,12 +1862,12 @@ def setup_scene_default(context, scene_type):
                 context.scene.eevee.use_ssr_refraction = True
             context.scene.eevee.bokeh_max_size = 32.0
             view_transform = prefs.lighting_use_look if utils.B400() else "Filmic"
-            colorspace.set_view_settings(view_transform, "Medium Contrast",
+            colorspace.set_view_settings(view_transform, "Medium High Contrast",
                                          0.75, 0.5)
             if context.scene.cycles.transparent_max_bounces < 100:
                 context.scene.cycles.transparent_max_bounces = 100
 
-            remove_all_lights(False)
+            remove_all_lights()
             restore_hidden_camera()
             container = add_light_container()
 
@@ -1928,11 +1984,11 @@ def setup_scene_default(context, scene_type):
                 context.scene.eevee.use_ssr_refraction = True
             context.scene.eevee.bokeh_max_size = 32
             view_transform = prefs.lighting_use_look if utils.B400() else "Filmic"
-            colorspace.set_view_settings(view_transform, "Medium Contrast", 0.6, 0.6)
+            colorspace.set_view_settings(view_transform, "Medium High Contrast", 0.6, 0.6)
             if context.scene.cycles.transparent_max_bounces < 100:
                 context.scene.cycles.transparent_max_bounces = 100
 
-            remove_all_lights(False)
+            remove_all_lights()
             head_pos, camera_pos = target_head(context, 1.0)
             camera, camera_target = camera_setup(context, camera_pos, head_pos)
             context.scene.camera = camera
@@ -2215,7 +2271,7 @@ def dump_scene_pycode(context):
                 context.scene.eevee.use_bokeh_jittered = True
                 context.scene.world.use_sun_shadow = True
                 context.scene.world.use_sun_shadow_jitter = True
-                context.scene.world.sun_threshold = 0.1
+                context.scene.world.sun_threshold = 2.5
             else:
                 context.scene.eevee.use_gtao = {context.scene.eevee.use_gtao}
                 context.scene.eevee.gtao_distance = {context.scene.eevee.gtao_distance:.3f}
@@ -2430,20 +2486,23 @@ def create_backdrop(container, color, roughness):
     material: bpy.types.Material = None
     material_name = "Backdrop"
     material_prop = "rl_backdrop_preset"
+    exists = False
     for mat in bpy.data.materials:
         if mat.name.startswith(material_name) and material_prop in mat:
             material = mat
+            exists = True
             break
     if not material:
         material = bpy.data.materials.new(material_name)
         material[material_prop] = True
     if material:
         backdrop.data.materials.append(material)
-        material.use_nodes = True
-        for node in material.node_tree.nodes:
-            if node.type == "BSDF_PRINCIPLED":
-                node.inputs["Base Color"].default_value = color
-                node.inputs["Roughness"].default_value = roughness
+        if not exists:
+            material.use_nodes = True
+            for node in material.node_tree.nodes:
+                if node.type == "BSDF_PRINCIPLED":
+                    node.inputs["Base Color"].default_value = color
+                    node.inputs["Roughness"].default_value = roughness
     return backdrop
 
 
@@ -2543,7 +2602,7 @@ def eevee_setup(context):
             context.scene.eevee.use_bokeh_jittered = True
             context.scene.world.use_sun_shadow = True
             context.scene.world.use_sun_shadow_jitter = True
-            bpy.data.worlds["World"].sun_threshold = 0.05
+            bpy.data.worlds["World"].sun_threshold = 2.5
             bpy.data.worlds["World"].use_sun_shadow = True
         else:
             context.scene.eevee.use_gtao = True

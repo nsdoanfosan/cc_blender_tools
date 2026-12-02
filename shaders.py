@@ -70,10 +70,16 @@ def exec_var_param(var_def, mat_cache, mat_json):
                 first = True
                 missing_args = False
                 for arg in args:
+                    quote = False
+                    if arg.startswith("$"):
+                        arg = arg[1:]
+                        quote = True
                     if not first:
                         func_expression += ", "
                     first = False
                     arg_value = jsonutils.get_material_json_var(mat_json, arg)
+                    if quote:
+                        arg_value = f"\"{arg_value}\""
                     if arg_value is None:
                         missing_args = True
                     func_expression += str(arg_value)
@@ -198,6 +204,7 @@ def fetch_prop_defaults(obj, mat_cache, mat_json):
             exec_var_param(var_def, mat_cache, mat_json)
     if shader == "rl_hair_shader":
         check_legacy_hair(obj, mat_cache, mat_json)
+        set_hair_sss_falloff(obj, mat_cache, mat_json)
     #if mat_cache.get_base_name() in vars.GAME_BASE_SKIN_NAMES:
     #    mat_cache.parameters.default_roughness_power = 0.75
     vars.block_property_update = False
@@ -235,6 +242,14 @@ def check_legacy_hair(obj, mat_cache, mat_json):
         mat_cache.parameters.hair_anisotropic_strength = 0.15
         mat_cache.parameters.hair_anisotropic_strength2 = 0.15
 
+    return
+
+
+def set_hair_sss_falloff(obj, mat_cache, mat_json):
+    root_color = utils.array_to_color(mat_cache.parameters.hair_root_color)
+    end_color = utils.array_to_color(mat_cache.parameters.hair_end_color)
+    mid_color = (root_color + end_color) / 2
+    mat_cache.parameters.hair_subsurface_falloff = (mid_color.r, mid_color.g, mid_color.b, 1.0)
     return
 
 
@@ -276,6 +291,24 @@ def apply_basic_prop_matrix(node: bpy.types.Node, mat_cache, shader_name):
 
 # Prop matrix eval, parameter conversion functions
 #
+
+def func_displacement_mode(cc, mode):
+    if mode == "Vector Displacement":
+        return "VECTOR"
+    else:
+        return "HEIGHT"
+
+def conv_displacement_mode(cc, mode):
+    if mode == "VECTOR":
+        return "Vector Displacement"
+    else:
+        return "Gray Scale Displacement"
+
+def func_use_vector_displacement(cc, mode):
+    if mode == "VECTOR":
+        return 1.0
+    else:
+        return 0.0
 
 def func_iris_brightness(cc, v):
     prefs = vars.prefs()
@@ -505,6 +538,32 @@ def func_rpsqrt(cc, v):
     else:
         p = prefs.eevee_roughness_power_b443b if utils.B440() else prefs.eevee_roughness_power_b341
     return pow(v, p / 2)
+
+def func_specular_value(cc, col, material_type):
+    if utils.icmp(material_type, "Pbr"):
+        return 0.5
+    try:
+        clinear = func_color_bytes_linear(cc, col)
+        return (clinear[0] + clinear[1] + clinear[2]) / 3.0
+    except:
+        return 0.0
+
+def func_value_to_specular(cc, v):
+    return func_export_byte3_linear(cc, [v,v,v])
+
+def func_hair_direct_specular(cc, v):
+    """Reduce the direct specular contribution for Eevee (as it's non anisotropic)"""
+    if cc.get_render_target() == "EEVEE":
+        return v / 8
+    else:
+        return v * 5
+
+def func_hair_anisotropic_strength(cc, v):
+    """Reduce the fake anisotropic effect for Cycles"""
+    if cc.get_render_target() == "EEVEE":
+        return v
+    else:
+        return v / 4
 
 def func_pow_2(cc, v):
     return math.pow(v, 2.0)
@@ -1307,8 +1366,6 @@ def connect_hair_shader(obj_cache, obj, mat, mat_json, processed_images):
     shader_name = "rl_hair_shader"
     shader_group = "rl_hair_shader"
     mix_shader_group = ""
-    if mat_cache.get_render_target() == "CYCLES":
-        shader_group = "rl_hair_cycles_shader"
 
     bsdf, group = nodeutils.reset_shader(mat_cache, nodes, links, shader_label, shader_name, shader_group, mix_shader_group)
 
@@ -1320,6 +1377,7 @@ def connect_hair_shader(obj_cache, obj, mat, mat_json, processed_images):
     fix_sss_method(bsdf, is_hair=True)
 
     materials.set_material_alpha(mat, "HASHED")
+    materials.set_thin_wall(mat, use_thin_wall=False)
 
     if not utils.B420():
         mat.use_sss_translucency = True
@@ -1374,6 +1432,8 @@ def add_displacement(obj, mat, mat_json, max_render=5, max_view=3):
     prefs = vars.prefs()
     mat_cache = props.get_material_cache(mat)
 
+    fix_52_normal_base_mode(mat)
+
     method = "DISPLACEMENT" if mat_cache.get_render_target() == "CYCLES" else "BOTH"
     texture_path, strength, level, multiplier, base = jsonutils.get_displacement_data(mat_json)
     if texture_path:
@@ -1390,6 +1450,17 @@ def add_displacement(obj, mat, mat_json, max_render=5, max_view=3):
             mat.displacement_method = method
         else:
             mat.cycles.displacement_method = method
+
+
+def fix_52_normal_base_mode(mat_group):
+    """Blender 5.2 defaults to 'displaced base' in the normal map node which produces incorrect results"""
+    nodes = mat_group.node_tree.nodes
+    for node in nodes:
+        if node.type == "NORMAL_MAP":
+            node.base = "ORIGINAL"
+        if node.type == "GROUP":
+            fix_52_normal_base_mode(node)
+
 
 
 def connect_sss_shader(obj_cache, obj, mat, mat_json, processed_images):

@@ -40,15 +40,50 @@ Links
 
 ## Changelog
 
+### 2.4.4
+- Detects newly introduced object name duplication suffix on accessories.
+- Fix to possible error on node type detection.
+- Fix to Rigify export t-pose and shape key bake.
+- Added support for Vector Displacement maps.
+- Added option to preserve rig name in Rigify exports. (For Unity generic rig matching)
+
+### 2.4.3
+- Minimum Blender version 4.5.
+- Fix to rigid body collider scale.
+- Fix to possible crash on import resetting shape-key ranges.
+- Fix to Rigify reparenting.
+- Fix to convert generic character.
+- Fix to export converted character (humanoid) with null link_id.
+- Extra checks for mesh objects with shape keys.
+- Fix to DataLink avatar lookup.
+- Update mesh modify retains mesh display settings.
+- Update for iClone 8.74 Prop exports:
+    - Motion updates and motion blending for Props currently disabled.
+- Fix to RTX custom PBR shader type.
+- Fix to specular value on Traditional materials.
+- Added gamma correction parameter to skin and hair shaders.
+- Hair shader update.
+- Compositor update.
+
 ### 2.4.2
 - Updated Morph export for Blender 5.1
 - Fix to constraint driver setup with missing shape keys.
 - Fix to Blender 5.1 import operator changes.
+- Fix to Blender 4.5 import fbx.
+- Fix to Blender 5+ grease pencil layers (Spring Rig Generation).
+- Fix to Linux remote datalink compatibility.
+- Fix to axis angle bone rotation calculations.
 - Motion Sets & Blending update:
     - Motion sets updated for lights and cameras.
     - Motion blending for light & camera motion sets.
     - Motion blending always generates a new motion (non-destructive)
+    - Motion loading & blending will refactor action's bone rotation mode if different from the rig bone.
+        - (And not already keyframed for that rotation type)
+    - Motion blending now also blends scale.
     - Datalink Pose and Sequence now write onto current motion.
+    - Pose & Sequence bone blending optimization.
+    - Pose & Sequence no longer keyframe face rig UI shapes.
+    - Fix for blending all bone rotation types.
 
 ### 2.4.1
 - Mesh modify pipeline.

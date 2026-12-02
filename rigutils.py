@@ -17,6 +17,7 @@
 import bpy
 from mathutils import Vector, Matrix, Quaternion, Euler
 from random import random
+from enum import IntEnum
 import re, time, os, json
 from . import springbones, bones, facerig, modifiers, rigify_mapping_data, lib, ui, utils, vars
 from typing import List
@@ -52,7 +53,7 @@ def name_in_data_paths(action, name, slot_type=None):
     return False
 
 
-def name_in_pose_bone_data_paths_regex(action, name, slot_type=None):
+def name_in_data_paths_regex(action, name, slot_type=None):
     channel = utils.get_action_channelbag(action, slot_type=slot_type)
     if channel:
         name = ".*" + name
@@ -310,9 +311,9 @@ def find_source_actions(source_action, source_rig=None):
         if action:
             utils.log_info(f" - Found armature action: {action.name}")
             actions["armature"] = action
-        for obj in source_rig.children:
-            obj_id = get_obj_id(obj)
-            if obj.type == "MESH":
+        for obj in utils.get_child_meshes(source_rig):
+            if utils.object_has_shape_keys(obj):
+                obj_id = get_obj_id(obj)
                 action = utils.safe_get_action(obj.data.shape_keys)
                 if action:
                     utils.log_info(f" - Found shape-key action: {action.name} for {obj_id}")
@@ -322,7 +323,8 @@ def find_source_actions(source_action, source_rig=None):
 
     return actions
 
-
+"""
+# TODO: No longer used.
 def get_main_body_action(source_actions):
     # find the "Body" action
     for obj_id in source_actions["keys"]:
@@ -347,8 +349,6 @@ def get_main_body_action(source_actions):
         utils.log_info(f" - No shape key actions in this Motion set!")
     return action_with_most_keys
 
-
-"""
 # TODO: No longer used.
 def apply_source_actions(dst_rig, source_actions, copy=False,
                          motion_id=None, motion_prefix=None,
@@ -461,19 +461,19 @@ def apply_source_key_actions(dst_rig, source_actions, all_matching=False, copy=F
                         obj_used.append(obj)
                         key_actions[obj_id] = (action, old_action)
     return key_actions
-"""
 
-
+# TODO: No longer used.
 def obj_has_action_shape_keys(obj, action: bpy.types.Action):
     channel = utils.get_action_channelbag(action, slot_type="KEY")
     if channel:
-        if obj.data.shape_keys and obj.data.shape_keys.key_blocks:
+        if utils.object_has_shape_keys(obj):
             for key in obj.data.shape_keys.key_blocks:
                 for fcurve in channel.fcurves:
                     if key.name in fcurve.data_path:
                         return True
     return False
 
+"""
 
 def get_rig_id(rig):
     if rig:
@@ -798,8 +798,9 @@ def update_motion_set_index(action):
     props = vars.props()
     props.action_set_list_index = utils.index_in_collection(action, bpy.data.actions)
 
-
-def load_motion_set(rig, action, move=False, temp=None, force=None):
+# TODO face rig control only keep location
+#      other bones include scale
+def load_motion_set(rig, action, move=False, temp=None, force=None, refactor_rotations=True):
     prefs = vars.prefs()
     if action:
         utils.log_info(f"Load Motion Set: {action.name} {'Move ' if move else ''}{'Temp ' if temp else ''}")
@@ -811,9 +812,9 @@ def load_motion_set(rig, action, move=False, temp=None, force=None):
     if action:
         utils.log_indent()
         if prefs.use_action_slots():
-            arm_action = load_slotted_action(rig, action, move=move, temp=temp, force=force)
+            arm_action = load_slotted_action(rig, action, move=move, temp=temp, force=force, refactor_rotations=refactor_rotations)
         else:
-            arm_action = load_separate_actions(rig, action, move=move, temp=temp, force=force)
+            arm_action = load_separate_actions(rig, action, move=move, temp=temp, force=force, refactor_rotations=refactor_rotations)
         if arm_action:
             update_motion_set_index(arm_action)
         utils.log_recess()
@@ -845,8 +846,8 @@ def new_motion_set(rig: bpy.types.Object, motion_id=None, motion_prefix=""):
     utils.safe_set_action(rig, action, slot=slot)
     utils.safe_set_action(rig.data, None, create=False)
     if rig.type == "ARMATURE":
-        for child in rig.children:
-            if utils.object_exists_is_mesh(child) and utils.object_has_shape_keys(child):
+        for child in utils.get_child_meshes(rig):
+            if utils.object_exists_has_shape_keys(child):
                 utils.safe_set_action(child, None, create=False)
                 utils.safe_set_action(child.data, None, create=False)
                 utils.safe_set_action(child.data.shape_keys, None, create=False)
@@ -874,11 +875,10 @@ def clear_motion_set(rig):
         utils.safe_set_action(rig.data, None, create=False)
     objects = utils.get_child_objects(rig)
     for obj in objects:
-        if obj.type == "MESH":
-            if utils.object_has_shape_keys(obj):
-                utils.safe_set_action(obj.data.shape_keys, None, create=False)
-                if not has_actions:
-                    reset_shape_keys(obj)
+        if utils.object_exists_has_shape_keys(obj):
+            utils.safe_set_action(obj.data.shape_keys, None, create=False)
+            if not has_actions:
+                reset_shape_keys(obj)
     utils.restore_mode_selection_state(mode_selection)
 
 
@@ -906,8 +906,8 @@ def push_motion_set(rig: bpy.types.Object, set_armature_action, push_index = 0):
     if rig.animation_data.nla_tracks:
         nla_data.append(rig.animation_data.nla_tracks)
     for obj in objects:
-        if obj.data.shape_keys and obj.data.shape_keys.animation_data:
-            if obj.data.shape_keys.animation_data.nla_tracks:
+        if utils.object_has_shape_keys(obj):
+            if obj.data.shape_keys.animation_data and obj.data.shape_keys.animation_data.nla_tracks:
                 nla_data.append(obj.data.shape_keys.animation_data.nla_tracks)
     # count the mininum number of shared tracks across all action objects
     min_tracks = 0
@@ -998,7 +998,7 @@ def push_motion_set(rig: bpy.types.Object, set_armature_action, push_index = 0):
 
 
 def clear_animation_data(obj: bpy.types.Object):
-    if obj.type == "ARMATURE" or obj.type == "MESH":
+    if utils.object_exists_is_armature(obj) or utils.object_exists_is_mesh(obj):
         # remove action
         utils.safe_set_action(obj, None)
         # remove strips
@@ -1008,11 +1008,11 @@ def clear_animation_data(obj: bpy.types.Object):
         if ad:
             while ad.nla_tracks:
                 ad.nla_tracks.remove(ad.nla_tracks[0])
-    if obj.type == "MESH":
+    if utils.object_has_shape_keys(obj):
         # remove shape key action
         utils.safe_set_action(obj.data.shape_keys, None)
         # remove shape key strips
-        if obj.data.shape_keys and obj.data.shape_keys.animation_data:
+        if obj.data.shape_keys.animation_data:
             obj.data.shape_keys.animation_data_clear()
             ad = obj.data.shape_keys.animation_data
             if ad:
@@ -1022,7 +1022,7 @@ def clear_animation_data(obj: bpy.types.Object):
 
 def reset_nla_tracks(obj):
     track = None
-    if obj.type == "ARMATURE" or obj.type == "MESH":
+    if utils.object_exists_is_armature(obj) or utils.object_exists_is_mesh(obj):
         # remove action
         utils.safe_set_action(obj, None)
         # remove strips
@@ -1030,11 +1030,11 @@ def reset_nla_tracks(obj):
         if ad:
             while ad.nla_tracks:
                 ad.nla_tracks.remove(ad.nla_tracks[0])
-    if obj.type == "MESH":
+    if utils.object_has_shape_keys(obj):
         # remove shape key action
         utils.safe_set_action(obj.data.shape_keys, None)
         # remove shape key strips
-        if obj.data.shape_keys and obj.data.shape_keys.animation_data:
+        if obj.data.shape_keys.animation_data:
             ad = obj.data.shape_keys.animation_data
             if ad:
                 while ad.nla_tracks:
@@ -1042,7 +1042,7 @@ def reset_nla_tracks(obj):
     return track
 
 
-def create_key_proxy_object(obj_id, action: bpy.types.Action=None,
+def create_key_proxy_object(obj_id, action: bpy.types.Action=None, slot=None,
                             shape_keys=None, parent=None, channel=None):
     # create object
     bpy.ops.mesh.primitive_cube_add(size=0.1, enter_editmode=False,
@@ -1068,16 +1068,18 @@ def create_key_proxy_object(obj_id, action: bpy.types.Action=None,
                 key = obj.shape_key_add(name=key_name)
                 key.slider_max = 1.5
                 key.slider_min = -1.5
+                key.value = 0.0
 
     elif action:
-        channel = utils.get_action_channelbag(action, slot_type="KEY")
-        for fcurve in channel.fcurves:
-            data_path = fcurve.data_path
-            if data_path.startswith("key_blocks["):
-                key_name = data_path[12:-8]
-                key = obj.shape_key_add(name=key_name)
-                key.slider_max = 1.5
-                key.slider_min = -1.5
+        channel = utils.get_action_channelbag(action, slot=slot)
+        if channel:
+            for fcurve in channel.fcurves:
+                data_path = fcurve.data_path
+                if data_path.startswith("key_blocks["):
+                    key_name = data_path[12:-8]
+                    key = obj.shape_key_add(name=key_name)
+                    key.slider_max = 1.5
+                    key.slider_min = -1.5
 
     elif shape_keys:
         if "Basis" in shape_keys:
@@ -1099,20 +1101,20 @@ def get_shape_key_action_objects(rigify_rig, source_rig, source_action=None, sha
 
         if source_actions["slotted"]:
             channelbags = utils.get_action_channelbags(source_action)
-            for channel in channelbags:
-                slot = channel.slot
+            for channelbag in channelbags:
+                slot = channelbag.slot
                 if slot.target_id_type == "KEY":
                     obj_id = slot.name_display
-                    obj = create_key_proxy_object(obj_id, parent=source_rig, channel=channel)
+                    obj = create_key_proxy_object(obj_id, parent=source_rig, channel=channelbag)
                     utils.safe_set_action(obj.data.shape_keys, source_action, slot=slot)
                     objects.append(obj)
-
         else:
             for obj_id, obj_action in source_actions["keys"].items():
                 # we don't need all the objects, just these three
                 if obj_id in ["Body", "Tongue", "Eye"]:
-                    obj = create_key_proxy_object(obj_id, action=obj_action, parent=source_rig)
-                    utils.safe_set_action(obj.data.shape_keys, obj_action)
+                    slot = utils.get_action_slot(obj_action, target_obj=obj.data.shape_keys)
+                    obj = create_key_proxy_object(obj_id, action=obj_action, slot=slot, parent=source_rig)
+                    utils.safe_set_action(obj.data.shape_keys, obj_action, slot=slot)
                     objects.append(obj)
 
     elif shape_keys:
@@ -1120,6 +1122,36 @@ def get_shape_key_action_objects(rigify_rig, source_rig, source_action=None, sha
         objects.append(obj)
 
     return objects
+
+
+def copy_shapekey_drivers(from_keys, to_keys):
+    if not from_keys or not to_keys or not from_keys.animation_data:
+        return
+    if not to_keys.animation_data:
+        to_keys.animation_data_create()
+    for from_curve in from_keys.animation_data.drivers:
+        from_driver = from_curve.driver
+        to_curve = to_keys.driver_add(from_curve.data_path)
+        to_curve.array_index = from_curve.array_index
+        to_driver = to_curve.driver
+        to_driver.type = from_driver.type
+        to_driver.expression = from_driver.expression
+        from_var: bpy.types.DriverVariable = None
+        for from_var in from_driver.variables:
+            to_var: bpy.types.DriverVariable = to_driver.variables.new()
+            to_var.name = from_var.name
+            to_var.type = from_var.type
+            to_var.targets[0].data_path = from_var.targets[0].data_path
+            try: # can be read only
+                to_var.targets[0].id_type = from_var.targets[0].id_type
+            except: ...
+            to_var.targets[0].id = from_var.targets[0].id
+            to_var.targets[0].bone_target = from_var.targets[0].bone_target
+            to_var.targets[0].rotation_mode = from_var.targets[0].rotation_mode
+            to_var.targets[0].transform_type = from_var.targets[0].transform_type
+            to_var.targets[0].transform_space = from_var.targets[0].transform_space
+            to_var.targets[0].use_fallback_value = from_var.targets[0].use_fallback_value
+            to_var.targets[0].fallback_value = from_var.targets[0].fallback_value
 
 
 def apply_fast_key_proxies(objects=None):
@@ -1146,6 +1178,7 @@ def apply_fast_key_proxies(objects=None):
                 values = None
             proxy = create_key_proxy_object(obj.name, shape_keys=keys)
             proxy_mesh = proxy.data
+            copy_shapekey_drivers(obj.data.shape_keys, proxy.data.shape_keys)
             bpy.data.objects.remove(proxy)
             store[obj.name] = obj.data
             obj.data = proxy_mesh
@@ -1162,7 +1195,7 @@ def restore_fast_key_proxies(store):
                 if utils.get_prop(obj.data, "key_proxy") == "WqebNXksi9wLQwco1hyFQMlIYcbqWGZF":
                     proxy_mesh = obj.data
                     obj.data = store[obj_name]
-                    if obj.data.shape_keys:
+                    if utils.object_has_shape_keys(obj):
                         action, slot = utils.safe_get_action_slot(proxy_mesh.shape_keys)
                         utils.safe_set_action(obj.data.shape_keys, action, slot=slot)
                     bpy.data.meshes.remove(proxy_mesh)
@@ -1196,11 +1229,10 @@ def get_all_nla_strips(data, obj, strips=None):
 def get_strips_by_sets(set_ids: set):
     all_strips = {}
     for obj in bpy.data.objects:
-        if utils.object_exists(obj):
-            if obj.type == "ARMATURE":
-                get_all_nla_strips(obj, obj, all_strips)
-            elif obj.type == "MESH":
-                get_all_nla_strips(obj.data.shape_keys, obj, all_strips)
+        if utils.object_exists_is_armature(obj):
+            get_all_nla_strips(obj, obj, all_strips)
+        elif utils.object_exists_has_shape_keys(obj):
+            get_all_nla_strips(obj.data.shape_keys, obj, all_strips)
     strip: bpy.types.NlaStrip
     strips = {}
     for strip in all_strips:
@@ -1217,11 +1249,10 @@ def get_strips_by_sets(set_ids: set):
 def unselect_all_but_strip(active_strip):
     all_strips = {}
     for obj in bpy.data.objects:
-        if utils.object_exists(obj):
-            if obj.type == "ARMATURE":
-                get_all_nla_strips(obj, obj, all_strips)
-            elif obj.type == "MESH":
-                get_all_nla_strips(obj.data.shape_keys, obj, all_strips)
+        if utils.object_exists_is_armature(obj):
+            get_all_nla_strips(obj, obj, all_strips)
+        elif utils.object_exists_has_shape_keys(obj):
+            get_all_nla_strips(obj.data.shape_keys, obj, all_strips)
     for strip in all_strips:
         if strip != active_strip and strip.select:
             strip.select = False
@@ -1555,7 +1586,7 @@ def reset_rotation_modes(rig, rotation_mode = "QUATERNION"):
 
 
 def is_skinned_rig(rig):
-    meshes = utils.get_child_objects(rig)
+    meshes = utils.get_child_objects(rig, of_type="MESH")
     for mesh in meshes:
         mod = None
         for m in mesh.modifiers:
@@ -1877,7 +1908,7 @@ def reset_pose(rig, exceptions=None, use_selected=False):
 
 
 def reset_shape_keys(mesh):
-    if mesh and utils.object_has_shape_keys(mesh):
+    if utils.object_has_shape_keys(mesh):
         key: bpy.types.ShapeKey
         for key in mesh.data.shape_keys.key_blocks:
             key.value = 0.0
@@ -1927,7 +1958,7 @@ def get_local_pose_bone_transform(M: Matrix, pose_bone: bpy.types.PoseBone):
 
 def apply_as_rest_pose(rig):
     if rig and select_rig(rig):
-        objects = utils.get_child_objects(rig)
+        objects = utils.get_child_objects(rig, of_type="MESH")
         for obj in objects:
             if utils.object_exists(obj):
                 vis = obj.visible_get()
@@ -2231,7 +2262,7 @@ def update_prop_rig(rig):
     root_bones.add(rig.data.bones[0])
     USE_JSON_BONE_DATA = True
 
-    meshes = utils.get_child_objects(rig)
+    meshes = utils.get_child_objects(rig, of_type="MESH")
     for obj in meshes:
         if (obj.parent_type == "BONE" and obj.parent_bone in rig.data.bones):
             bone = rig.data.bones[obj.parent_bone]
@@ -2492,7 +2523,7 @@ def custom_prop_rig(rig):
     root_bones.add(rig.data.bones[0].name)
     USE_JSON_BONE_DATA = True
 
-    meshes = utils.get_child_objects(rig)
+    meshes = utils.get_child_objects(rig, of_type="MESH")
     for obj in meshes:
         if (obj.parent_type == "BONE" and obj.parent_bone in rig.data.bones):
             bone = rig.data.bones[obj.parent_bone]
@@ -2896,7 +2927,69 @@ def get_channelbag_group(channelbag, group_name):
     return group
 
 
-def load_slotted_action(rig, action: bpy.types.Action, move=False, temp=None, force=False):
+def refactor_channelbag_bone_rotations(rig, channelbag):
+    bone_dict: dict = get_bone_transform_dict(rig, channelbag)
+    pose_bone: bpy.types.PoseBone = None
+    for pose_bone in rig.pose.bones:
+        bone_name = pose_bone.name
+        if bone_name in bone_dict:
+            rig_rot_type = get_bone_rotation_type(rig, bone_name)
+            loc_curves, rot_curves, sca_curves, rot_type, has_curves = bone_dict[bone_name]
+            if has_curves and rig_rot_type and rot_type and rig_rot_type != rot_type:
+                utils.log_info(f"Refactoring bone curves: {bone_name} - {rot_type} to {rig_rot_type}")
+                refactor_rot_curves(channelbag, bone_name, rot_curves, rot_type, rig_rot_type)
+
+
+def refactor_rot_curves(channelbag, bone_name, rot_curves, from_rot_type, to_rot_type):
+    if from_rot_type == to_rot_type: return
+
+    frames = set()
+    # include all frames
+    fcurve: bpy.types.FCurve = None
+    for fcurve in rot_curves:
+        if utils.id_exists(fcurve):
+            num_points = len(fcurve.keyframe_points)
+            data = [0.0, 0.0] * num_points
+            fcurve.keyframe_points.foreach_get('co', data)
+            for i in range(0, len(data), 2):
+                frame = data[i]
+                frames.add(frame)
+    num_frames = len(frames)
+    sorted_frames = list(frames)
+    sorted_frames.sort()
+
+    # generate resampled data lists for the curves in the motion bone transform
+    num_curves = 3 if to_rot_type == RotationType.EULER else 4
+    resampled_data = []
+    for i in range(0, num_curves):
+        data = [0.0, 0.0] * num_frames
+        resampled_data.append(data)
+
+    for f, frame in enumerate(sorted_frames):
+        rot = evaluate_action_bone_rotation(rot_curves, from_rot_type, frame)
+        flat_rotation = make_flat_rotation(to_rot_type, rot)
+        index = f * 2
+        for i in range(0, num_curves):
+            resampled_data[i][index] = frame
+            resampled_data[i][index+1] = flat_rotation[i]
+
+    # remove old fcurves
+    for fcurve in rot_curves:
+        if utils.id_exists(fcurve):
+            channelbag.fcurves.remove(fcurve)
+
+    # add new fcurves
+    for i in range(0, num_curves):
+        # 0-2 is scale, 3-5 is location, 6+ is rotation
+        fcurve = add_resampled_bone_curve(bone_name, i+6, to_rot_type, channelbag)
+        if fcurve:
+            fcurve.keyframe_points.clear()
+            fcurve.keyframe_points.add(num_frames)
+            fcurve.keyframe_points.foreach_set('co', resampled_data[i])
+            reset_fcurve_interpolation(fcurve)
+
+
+def load_slotted_action(rig, action: bpy.types.Action, move=False, temp=None, force=False, refactor_rotations=True):
     prefs = vars.prefs()
 
     # determine motion set info
@@ -2996,6 +3089,10 @@ def load_slotted_action(rig, action: bpy.types.Action, move=False, temp=None, fo
                     # store used id's
                     used_ids.add(id)
 
+        # refactor bone rotations
+        if refactor_rotations and rig.type == "ARMATURE":
+            refactor_channelbag_bone_rotations(rig, rig_channel)
+
         # keep this slot/channel and load onto rig slot
         keep_slots.append(rig_slot)
         keep_channels.append(rig_channel)
@@ -3036,9 +3133,9 @@ def load_slotted_action(rig, action: bpy.types.Action, move=False, temp=None, fo
         # (i.e. shape keys from the body/tongue/eyes)
         source_keys = set()
         for smn in SOURCE_MESH_NAMES:
-            for obj in rig.children:
+            for obj in utils.get_child_meshes(rig):
                 if obj.name.startswith(smn):
-                    if utils.object_exists_is_mesh(obj) and utils.object_has_shape_keys(obj):
+                    if utils.object_exists_has_shape_keys(obj):
                         for key in obj.data.shape_keys.key_blocks:
                             source_keys.add(key.name)
 
@@ -3053,9 +3150,9 @@ def load_slotted_action(rig, action: bpy.types.Action, move=False, temp=None, fo
             done_ids = set()
             done_keys = set()
 
-        for obj in rig.children:
+        for obj in utils.get_child_meshes(rig):
 
-            if utils.object_exists_is_mesh(obj) and utils.object_has_shape_keys(obj):
+            if utils.object_exists_has_shape_keys(obj):
 
                 # if generating key actions per mesh
                 if prefs.action_add_key_slots_per_obj:
@@ -3250,7 +3347,7 @@ def load_slotted_action(rig, action: bpy.types.Action, move=False, temp=None, fo
     return action
 
 
-def load_separate_actions(rig: bpy.types.Object, action: bpy.types.Action, move=False, temp=None, force=False):
+def load_separate_actions(rig: bpy.types.Object, action: bpy.types.Action, move=False, temp=None, force=False, refactor_rotations=True):
     prefs = vars.prefs()
 
     # determine motion set info
@@ -3339,6 +3436,10 @@ def load_separate_actions(rig: bpy.types.Object, action: bpy.types.Action, move=
                     # store used id's
                     used_ids.add(id)
 
+        # refactor bone rotations
+        if refactor_rotations and rig.type == "ARMATURE":
+            refactor_channelbag_bone_rotations(rig, rig_channel)
+
         # keep this and load onto rig
         keep_actions.append(rig_action)
         utils.safe_set_action(rig, rig_action, create=True, slot=rig_slot)
@@ -3389,9 +3490,9 @@ def load_separate_actions(rig: bpy.types.Object, action: bpy.types.Action, move=
         # (i.e. shape keys from the body/tongue/eyes)
         source_keys = set()
         for smn in SOURCE_MESH_NAMES:
-            for obj in rig.children:
+            for obj in utils.get_child_meshes(rig):
                 if obj.name.startswith(smn):
-                    if utils.object_exists_is_mesh(obj) and utils.object_has_shape_keys(obj):
+                    if utils.object_exists_has_shape_keys(obj):
                         for key in obj.data.shape_keys.key_blocks:
                             source_keys.add(key.name)
 
@@ -3419,9 +3520,9 @@ def load_separate_actions(rig: bpy.types.Object, action: bpy.types.Action, move=
             done_ids = set()
             done_keys = set()
 
-        for obj in rig.children:
+        for obj in utils.get_child_meshes(rig):
 
-            if utils.object_exists_is_mesh(obj) and utils.object_has_shape_keys(obj):
+            if utils.object_has_shape_keys(obj):
                 obj_id = get_obj_id(obj)
 
                 # if generating key actions per mesh
@@ -3508,7 +3609,7 @@ def load_separate_actions(rig: bpy.types.Object, action: bpy.types.Action, move=
                 # remove actions that have no assigned keys
                 if has_keys:
                     keep_actions.append(key_action)
-                    utils.safe_set_action(obj.data.shape_keys, key_action, create=True, slot=key_slot)
+                    utils.safe_set_action(obj.data.shape_keys, key_action, slot=key_slot, create=True)
                 else:
                     remove_actions.append(key_action)
                     utils.safe_set_action(obj.data.shape_keys, None)
@@ -3712,10 +3813,24 @@ def clone_fcurve_to_channel(from_fcurve: bpy.types.FCurve, to_channel) -> bpy.ty
 
 def refactor_to_slotted_action(objects, actions):
 
+    # Blender 5.0.0+ already slots actions
+    if utils.B500():
+        return actions
+
+    # No slotted actions before Blender 4.4.0
     if not utils.B440():
         return actions
 
     combined = []
+
+    # ignore empty structures actions for now
+    exceptions = []
+    for obj in objects:
+        if utils.object_exists_is_empty(obj) and obj.parent == None: # (top level empties)
+            for child in utils.get_child_objects(obj):
+                action = utils.safe_get_action(child)
+                if action and action not in exceptions:
+                    exceptions.append(action)
 
     # build a database of armatures and their child mesh actions
     data = {}
@@ -3728,7 +3843,7 @@ def refactor_to_slotted_action(objects, actions):
                 "meshes": {},
             }
     for obj in objects:
-        if obj.type == "MESH":
+        if utils.object_has_shape_keys(obj):
             action = utils.safe_get_action(obj.data.shape_keys)
             if action:
                 if action in actions:
@@ -3741,6 +3856,7 @@ def refactor_to_slotted_action(objects, actions):
                         }
                 else:
                     utils.log_error(f"Mesh action {action}, not found in actions!")
+
 
     combined = []
 
@@ -3770,7 +3886,7 @@ def refactor_to_slotted_action(objects, actions):
 
     # clean up old actions
     for action in actions:
-        if action and action not in combined:
+        if action and (action not in combined and action not in exceptions):
             try:
                 bpy.data.actions.remove(action)
             except: ...
@@ -3787,8 +3903,8 @@ def clean_actions(obj):
     elif utils.object_exists_is_armature(obj):
         rig_action = utils.safe_get_action(obj)
         clean_action_keyframes(rig_action)
-        for child in obj.children:
-            if utils.object_exists_is_mesh(child) and utils.object_has_shape_keys(obj):
+        for child in utils.get_child_meshes(obj):
+            if utils.object_has_shape_keys(obj):
                 key_action = utils.safe_get_action(child)
                 clean_action_keyframes(key_action)
 
@@ -4099,7 +4215,7 @@ def fetch_target_channels(rig, rig_action=None):
     rig_channelbag = utils.get_action_channelbag(rig_action, slot=rig_slot)
     rig_channel = (rig_action, rig_slot, rig_channelbag)
     key_channels = {}
-    for child in rig.children:
+    for child in utils.get_child_meshes(rig):
         if utils.object_exists_has_shape_keys(child):
             key_slot = target_slot(child.data.shape_keys)
             key_action = utils.safe_get_action(child.data.shape_keys)
@@ -4117,7 +4233,7 @@ def fetch_target_channels(rig, rig_action=None):
 
 def fetch_key_targets(rig):
     key_targets = []
-    for child in rig.children:
+    for child in utils.get_child_meshes(rig):
         if utils.object_exists_has_shape_keys(child):
             key_targets.append(child.name)
     return key_targets
@@ -4129,8 +4245,8 @@ def mix_motion_set(rig, action_store_id, frame_start, frame_end):
     done = False
     objects = [rig]
     if utils.object_exists_is_armature(rig):
-        for child in rig.children:
-            if utils.object_exists_is_mesh(child) and utils.object_has_shape_keys(child):
+        for child in utils.get_child_meshes(rig):
+            if utils.object_has_shape_keys(child):
                 objects.append(child)
 
     mix_pairs = []
@@ -4143,7 +4259,7 @@ def mix_motion_set(rig, action_store_id, frame_start, frame_end):
                                   target_slot(obj),
                                   action_store.object_action if action_store else None,
                                   action_store.object_slot_id if action_store else None))
-        elif utils.object_exists_is_mesh(obj):
+        elif utils.object_exists_has_shape_keys(obj):
             if obj.data.shape_keys.animation_data:
                 mix_pairs.append((obj, action_store, "KEY",
                                   target_action(obj.data.shape_keys),
@@ -4262,18 +4378,18 @@ def add_slot_channels_to_rig_motion(rig, obj, slot_type, action, reuse=False, cl
 
 
 def copy_channels_to_rig_motion(rig, obj, slot_type, src_action, src_slot, dst_action):
-    src_channelbag = utils.get_action_channelbag(src_action, src_slot)
+    src_channelbag = utils.get_action_channelbag(src_action, slot=src_slot)
     dst_action, dst_slot, dst_channel = add_slot_channels_to_rig_motion(rig, obj, slot_type, dst_action, reuse=True, clear=True)
 
     # copy the source fcurves into the dst_channel
     for fcurve in src_channelbag.fcurves:
         copy_fcurve_to_channel(fcurve, dst_channel)
 
-    if slot_type == "KEY":
+    if slot_type == "KEY" and utils.object_has_shape_keys(obj):
         utils.safe_set_action(obj.data.shape_keys, dst_action, slot=dst_slot)
     elif slot_type == "OBJECT":
         utils.safe_set_action(obj, dst_action, slot=dst_slot)
-    elif slot_type == "LIGHT" or slot_type == "CAMERA":
+    elif slot_type == "LIGHT" or slot_type == "CAMERA" and obj.data: # and obj.type == slot_type?
         utils.safe_set_action(obj.data, dst_action, slot=dst_slot)
     else:
         utils.log_error(f"Unknown slot target for {dst_action} {dst_slot} {dst_channel}")
@@ -4332,7 +4448,7 @@ def finalize_rlx_import(rlx_cache, obj, actions, action_store_id, frame_start=No
         if overwrite:
             stored_action = props.fetch_stored_rig_action(action_store_id)
             # reload target (stored) motion set
-            load_motion_set(obj, stored_action)
+            load_motion_set(obj, stored_action, refactor_rotations=False)
             # delete the source motion set
             if motion_action and motion_action != stored_action:
                 delete_motion_set(motion_action)
@@ -4411,7 +4527,7 @@ def finalize_motion_import(chr_cache, rig, motion_rig_action, action_store_id,
         if overwrite:
             stored_rig_action = props.fetch_stored_rig_action(action_store_id)
             # reload target (stored) motion set
-            load_motion_set(rig, stored_rig_action)
+            load_motion_set(rig, stored_rig_action, refactor_rotations=False)
             # delete the source motion set
             if motion_rig_action and motion_rig_action != stored_rig_action:
                 delete_motion_set(motion_rig_action)
@@ -4430,75 +4546,106 @@ def finalize_motion_import(chr_cache, rig, motion_rig_action, action_store_id,
         props.delete_action_store(action_store_id)
 
 
-def resample_relative_root(rig, motion_action, motion_slot, stored_action, stored_slot, from_frame):
-    root_bone_name = rig.pose.bones[0].name
-    motion_channelbag = utils.get_action_channelbag(motion_action, slot=motion_slot)
-    stored_channelbag = utils.get_action_channelbag(stored_action, slot=stored_slot)
-    stored_transform_set, stored_has_curves = fetch_action_bone_transform_set(stored_channelbag, root_bone_name)
-    motion_transform_set, motion_has_curves = fetch_action_bone_transform_set(motion_channelbag, root_bone_name)
-    stored_start_loc, stored_start_rot = evaluate_action_bone_transform_set(stored_transform_set, from_frame)
-    motion_start_loc, motion_start_rot = evaluate_action_bone_transform_set(motion_transform_set, 1)
+class RotationType(IntEnum):
+    NONE = 0,
+    QUATERNION = 1,
+    EULER = 2,
+    AXIS_ANGLE = 3
 
-    utils.log_info(f"Resampling root motion: {motion_action.name}")
 
-    # relative transformation between from_frame of stored motion and start of new motion
-    MS = utils.make_transform_matrix(stored_start_loc, stored_start_rot)
-    MM = utils.make_transform_matrix(motion_start_loc, motion_start_rot)
-    MD = MS @ MM.inverted()
+def make_flat_transform(rot_type: RotationType,
+                        M: Matrix=None,
+                        loc: Vector=None, rot: Quaternion=None, sca: Vector=None):
+    if M:
+        rel_loc = M.to_translation()
+        rel_sca = M.to_scale()
+        if rot_type == RotationType.EULER:
+            rel_rot = M.to_euler()
+            return [rel_sca.x, rel_sca.y, rel_sca.z,
+                    rel_loc.x, rel_loc.y, rel_loc.z,
+                    rel_rot.x, rel_rot.y, rel_rot.z]
+        elif rot_type == RotationType.AXIS_ANGLE:
+            axis, angle = M.to_quaternion().to_axis_angle()
+            return [rel_sca.x, rel_sca.y, rel_sca.z,
+                    rel_loc.x, rel_loc.y, rel_loc.z,
+                    angle, axis.x, axis.y, axis.z]
+        else: # rot_type == RotationType.QUATERNION:
+            rel_rot = M.to_quaternion()
+            return [rel_sca.x, rel_sca.y, rel_sca.z,
+                    rel_loc.x, rel_loc.y, rel_loc.z,
+                    rel_rot.w, rel_rot.x, rel_rot.y, rel_rot.z]
+    else:
+        rel_loc = loc
+        rel_sca = sca
+        if rot_type == RotationType.EULER:
+            rel_rot = rot.to_euler()
+            return [rel_sca.x, rel_sca.y, rel_sca.z,
+                    rel_loc.x, rel_loc.y, rel_loc.z,
+                    rel_rot.x, rel_rot.y, rel_rot.z]
+        elif rot_type == RotationType.AXIS_ANGLE:
+            axis, angle = rot.to_axis_angle()
+            return [rel_sca.x, rel_sca.y, rel_sca.z,
+                    rel_loc.x, rel_loc.y, rel_loc.z,
+                    angle, axis.x, axis.y, axis.z]
+        else: # rot_type == RotationType.QUATERNION:
+            rel_rot = rot
+            return [rel_sca.x, rel_sca.y, rel_sca.z,
+                    rel_loc.x, rel_loc.y, rel_loc.z,
+                    rel_rot.w, rel_rot.x, rel_rot.y, rel_rot.z]
 
-    # build a list of motion root transform fcurves
-    motion_loc_curves, motion_rot_curves = motion_transform_set
-    motion_curves = motion_loc_curves + motion_rot_curves
-    # should be 7
-    num_curves = len(motion_curves)
 
-    # go through motion root transform fcurves and fetch the raw data,
-    # and build a list of discrete frames
-    frames = set()
-    fcurve: bpy.types.FCurve = None
-    for fcurve in motion_curves:
-        num_points = len(fcurve.keyframe_points)
-        data = [0.0, 0.0] * num_points
-        fcurve.keyframe_points.foreach_get('co', data)
-        for i in range(0, len(data), 2):
-            frames.add(data[i])
+def make_flat_rotation(rot_type: RotationType, rot: Quaternion):
+    if rot_type == RotationType.EULER:
+        rel_rot = rot.to_euler()
+        return [rel_rot.x, rel_rot.y, rel_rot.z]
+    elif rot_type == RotationType.AXIS_ANGLE:
+        axis, angle = rot.to_axis_angle()
+        return [angle, axis.x, axis.y, axis.z]
+    else: # rot_type == RotationType.QUATERNION:
+        rel_rot = rot
+        return [rel_rot.w, rel_rot.x, rel_rot.y, rel_rot.z]
 
-    # sort the frames in order
-    num_frames = len(frames)
-    sorted_frames = list(frames)
-    sorted_frames.sort()
-    utils.log_info(f" - {num_frames} resampled frames")
 
-    # generate resampled data lists for the curves in the motion root transform
-    resampled_data = []
-    for i in range(0, num_curves):
-        data = [0.0, 0.0] * num_frames
-        resampled_data.append(data)
+def find_fcurve(channelbag, data_path, index):
+    for fcurve in channelbag.fcurves:
+        if fcurve.data_path == data_path and fcurve.array_index == index:
+            return fcurve
+    return None
 
-    # evaluate the motion root transform at each frame and
-    # transpose relative to the stored root transform
-    for f, frame in enumerate(sorted_frames):
-        motion_loc, motion_rot = evaluate_action_bone_transform_set(motion_transform_set, frame)
-        MF = utils.make_transform_matrix(motion_loc, motion_rot)
-        MR = MD @ MF
-        rel_loc = MR.to_translation()
-        rel_rot = MR.to_quaternion()
-        flat_transform = [rel_loc.x, rel_loc.y, rel_loc.z,
-                          rel_rot.w, rel_rot.x, rel_rot.y, rel_rot.z]
-        # write to the resampled curve data
-        index = f * 2
-        for i in range(0, num_curves):
-            resampled_data[i][index] = frame
-            resampled_data[i][index+1] = flat_transform[i]
 
-    # write the resampled transposed curve data back to the motion root transform curves
-    for i, fcurve in enumerate(motion_curves):
-        fcurve.keyframe_points.clear()
-        fcurve.keyframe_points.add(num_frames)
-        fcurve.keyframe_points.foreach_set('co', resampled_data[i])
-        reset_fcurve_interpolation(fcurve)
+def add_resampled_bone_curve(bone_name, i: int, target_rot_type: RotationType, channelbag):
+    INDICES = {0: 0, 1: 1, 2: 2, 3: 0, 4: 1, 5:2, 6: 0, 7: 1, 8:2, 9:3}
+    index = INDICES[i]
+    if i < 3:
+        data_path = f"pose.bones[\"{bone_name}\"].scale"
+    elif i < 6:
+        data_path = f"pose.bones[\"{bone_name}\"].location"
+    else:
+        if target_rot_type == RotationType.EULER:
+            data_path = f"pose.bones[\"{bone_name}\"].rotation_euler"
+        elif target_rot_type == RotationType.AXIS_ANGLE:
+            data_path = f"pose.bones[\"{bone_name}\"].rotation_axis_angle"
+        else:
+            data_path = f"pose.bones[\"{bone_name}\"].rotation_quaternion"
+    # this could fail if the datapath, index is already present
+    try:
+        fcurve = channelbag.fcurves.new(data_path, index=index)
+    except:
+        fcurve = find_fcurve(channelbag, data_path, index)
+    if fcurve:
+        fcurve.group = get_channelbag_group(channelbag, bone_name)
+        utils.log_detail(f"Added resampled bone fcurve {bone_name}[{i}]")
+    return fcurve
 
-    return
+
+def get_bone_rotation_type(rig: bpy.types.Object, bone_name):
+    pose_bone: bpy.types.PoseBone = rig.pose.bones[bone_name]
+    if pose_bone.rotation_mode == "QUATERNION":
+        return RotationType.QUATERNION
+    elif pose_bone.rotation_mode == "AXIS_ANGLE":
+        return RotationType.AXIS_ANGLE
+    else:
+        return RotationType.EULER
 
 
 def get_blend_mask_bones(chr_cache):
@@ -4531,7 +4678,7 @@ def get_blend_mask_keys(chr_cache):
 
 def get_shape_key_names(rig) -> set:
     keys = set()
-    for obj in rig.children:
+    for obj in utils.get_child_meshes(rig):
         if utils.object_exists_has_shape_keys(obj):
             for i, key in enumerate(obj.data.shape_keys.key_blocks):
                 if i > 0:
@@ -4642,7 +4789,7 @@ def resample_blend(chr_rlx_cache, rig,
                           use_mask_bones, blend_mask_bones,
                           processed_fcurves=processed_fcurves)
 
-        blend_data_curves(motion_rig_channel, stored_rig_channel,
+        blend_data_curves(rig, motion_rig_channel, stored_rig_channel,
                           from_frame, to_frame,
                           use_blend, overwrite, overall_strength,
                           blend_in_frames, blend_out_frames,
@@ -4678,14 +4825,14 @@ def resample_blend(chr_rlx_cache, rig,
     #
     if rig.type == "LIGHT" or rig.type == "CAMERA":
 
-        blend_data_curves(motion_rig_channel, stored_rig_channel,
+        blend_data_curves(rig, motion_rig_channel, stored_rig_channel,
                           from_frame, to_frame,
                           use_blend, overwrite, overall_strength,
                           blend_in_frames, blend_out_frames,
                           blend_in_data, blend_out_data,
                           processed_fcurves=processed_fcurves)
 
-        blend_data_curves(motion_data_channel, stored_data_channel,
+        blend_data_curves(rig, motion_data_channel, stored_data_channel,
                           from_frame, to_frame,
                           use_blend, overwrite, overall_strength,
                           blend_in_frames, blend_out_frames,
@@ -4720,41 +4867,46 @@ def blend_bone_curves(motion_channel, stored_channel,
 
     root_bone: bpy.types.PoseBone = rig.pose.bones[0]
 
+    motion_bone_dict = get_bone_transform_dict(rig, motion_channelbag)
+    stored_bone_dict = get_bone_transform_dict(rig, stored_channelbag)
+
     for bone_name in bone_names:
 
         is_root = (bone_name == root_bone.name)
-        motion_transform_set, motion_has_curves = fetch_action_bone_transform_set(motion_channelbag, bone_name)
-        stored_transform_set, stored_has_curves = fetch_action_bone_transform_set(stored_channelbag, bone_name)
+        motion_transform_set, motion_has_curves = fetch_action_bone_transform_set_dict(motion_bone_dict, bone_name)
+        stored_transform_set, stored_has_curves = fetch_action_bone_transform_set_dict(stored_bone_dict, bone_name)
 
         if not motion_has_curves and not stored_has_curves:
             continue
 
         if is_root and relative_root:
             # relative transformation between from_frame of stored motion and start of new motion
-            stored_start_loc, stored_start_rot = evaluate_action_bone_transform_set(stored_transform_set, from_frame)
-            motion_start_loc, motion_start_rot = evaluate_action_bone_transform_set(motion_transform_set, 1)
-            MS = utils.make_transform_matrix(stored_start_loc, stored_start_rot)
-            MM = utils.make_transform_matrix(motion_start_loc, motion_start_rot)
+            stored_start_loc, stored_start_rot, stored_start_sca = evaluate_action_bone_transform_set(stored_transform_set, from_frame)
+            motion_start_loc, motion_start_rot, motion_start_sca = evaluate_action_bone_transform_set(motion_transform_set, 1)
+            MS = utils.make_transform_matrix(stored_start_loc, stored_start_rot, stored_start_sca)
+            MM = utils.make_transform_matrix(motion_start_loc, motion_start_rot, motion_start_sca)
             MD = MS @ MM.inverted()
         elif is_root and current_root:
             # relative transformation between current rig root bone position and start of new motion
-            motion_start_loc, motion_start_rot = evaluate_action_bone_transform_set(motion_transform_set, 1)
+            motion_start_loc, motion_start_rot, motion_start_sca = evaluate_action_bone_transform_set(motion_transform_set, 1)
             MS = root_bone.matrix.copy()
-            MM = utils.make_transform_matrix(motion_start_loc, motion_start_rot)
+            MM = utils.make_transform_matrix(motion_start_loc, motion_start_rot, motion_start_sca)
             MD = MS @ MM.inverted()
-
 
         utils.log_detail(f"Blending motion bone: {bone_name} {from_frame}-{to_frame}")
 
+        target_rot_type = get_bone_rotation_type(rig, bone_name)
+
         # build a list of motion bone transform fcurves
-        motion_loc_curves, motion_rot_curves = motion_transform_set
-        motion_curves = motion_loc_curves + motion_rot_curves
-        # should be 7
-        num_curves = len(motion_curves)
+        motion_loc_curves, motion_rot_curves, motion_sca_curves, motion_rot_type = motion_transform_set
+        motion_curves = motion_sca_curves + motion_loc_curves + motion_rot_curves
+        # should be 10
+        num_target_curves = 9 if target_rot_type == RotationType.EULER else 10
+        #num_curves = len(motion_curves)
 
         # build a list of stored bone transform fcurves
-        stored_loc_curves, stored_rot_curves = stored_transform_set
-        stored_curves = stored_loc_curves + stored_rot_curves
+        stored_loc_curves, stored_rot_curves, stored_sca_curves, stored_rot_type = stored_transform_set
+        stored_curves = stored_sca_curves + stored_loc_curves + stored_rot_curves
 
         frames = base_frames.copy()
 
@@ -4788,26 +4940,26 @@ def blend_bone_curves(motion_channel, stored_channel,
 
         # generate resampled data lists for the curves in the motion bone transform
         resampled_data = []
-        for i in range(0, num_curves):
+        for i in range(0, num_target_curves):
             data = [0.0, 0.0] * num_frames
             resampled_data.append(data)
 
         # evaluate the motion root transform at each frame ...
         for f, frame in enumerate(sorted_frames):
-            motion_loc, motion_rot = evaluate_action_bone_transform_set(motion_transform_set, frame)
+            motion_loc, motion_rot, motion_sca = evaluate_action_bone_transform_set(motion_transform_set, frame)
 
             # apply relative root:
             if is_root and (relative_root or current_root):
-                motion_loc, motion_rot = evaluate_action_bone_transform_set(motion_transform_set, frame)
-                MF = utils.make_transform_matrix(motion_loc, motion_rot)
-                MR = MD @ MF
+                MF = utils.make_transform_matrix(motion_loc, motion_rot, motion_sca)
+                MR: Matrix = MD @ MF
                 motion_loc = MR.to_translation()
                 motion_rot = MR.to_quaternion()
+                motion_sca = MR.to_scale()
 
             # if blending, apply motion blend:
             if use_blend or overwrite:
                 blend_strength = overall_strength if use_blend else 1.0
-                stored_loc, stored_rot = evaluate_action_bone_transform_set(stored_transform_set, frame)
+                stored_loc, stored_rot, stored_sca = evaluate_action_bone_transform_set(stored_transform_set, frame)
                 if frame < from_frame or frame > to_frame:
                     blend_strength = 0
                 elif blend_in_frames > 0 and frame < (from_frame + blend_in_frames):
@@ -4825,57 +4977,69 @@ def blend_bone_curves(motion_channel, stored_channel,
                 if blend_strength <= 0:
                     blend_loc = stored_loc
                     blend_rot = stored_rot
+                    blend_sca = stored_sca
                 elif blend_strength >= 1:
                     blend_loc = motion_loc
                     blend_rot = motion_rot
+                    blend_sca = motion_sca
                 else:
                     blend_loc = stored_loc.lerp(motion_loc, blend_strength)
                     blend_rot = stored_rot.slerp(motion_rot, blend_strength)
+                    blend_sca = stored_sca.lerp(motion_sca, blend_strength)
 
-            # if not blending, use the motion transform directly
+            # if not blending or overwriting, use the motion transform directly
             else:
                 blend_loc = motion_loc
                 blend_rot = motion_rot
+                blend_sca = motion_sca
 
-            transform_data = [blend_loc.x, blend_loc.y, blend_loc.z,
-                                blend_rot.w, blend_rot.x, blend_rot.y, blend_rot.z]
+            transform_data = make_flat_transform(target_rot_type, loc=blend_loc, rot=blend_rot, sca=blend_sca)
 
             # write frame to the resampled curve data:
             index = f * 2
-            for i in range(0, num_curves):
+            for i in range(0, num_target_curves):
                 resampled_data[i][index] = frame
                 resampled_data[i][index+1] = transform_data[i]
 
         if overwrite:
             # write the resampled curve data back to the stored transform curves:
-            for i, fcurve in enumerate(stored_curves):
+            for i in range(0, 10):
+                fcurve = stored_curves[i] if i < len(stored_curves) else None
                 if processed_fcurves:
                     if fcurve and fcurve in processed_fcurves: continue
                     processed_fcurves.append(fcurve)
-                if not fcurve:
-                    fcurve = clone_fcurve_to_channel(motion_curves[i], stored_channelbag)
+                # make sure not to delete location and scale curves
+                if fcurve and ((i > 5 and stored_rot_type != target_rot_type) or
+                               (i >= num_target_curves)):
+                    stored_channelbag.fcurves.remove(fcurve)
+                    fcurve = None
+                if i < num_target_curves:
+                    if not fcurve:
+                        fcurve = add_resampled_bone_curve(bone_name, i, target_rot_type, stored_channelbag)
                     if fcurve:
-                        utils.log_detail(f"Added bone fcurve {bone_name}[{i}]")
-                if fcurve:
-                    fcurve.keyframe_points.clear()
-                    fcurve.keyframe_points.add(num_frames)
-                    fcurve.keyframe_points.foreach_set('co', resampled_data[i])
-                    reset_fcurve_interpolation(fcurve)
+                        fcurve.keyframe_points.clear()
+                        fcurve.keyframe_points.add(num_frames)
+                        fcurve.keyframe_points.foreach_set('co', resampled_data[i])
+                        reset_fcurve_interpolation(fcurve)
         else:
             # write the resampled curve data back to the motion transform curves:
-            for i, fcurve in enumerate(motion_curves):
+            for i in range(0, 10):
+                fcurve = motion_curves[i] if i < len(motion_curves) else None
                 if processed_fcurves:
                     if fcurve and fcurve in processed_fcurves: continue
                     processed_fcurves.append(fcurve)
-                if not fcurve:
-                    fcurve = clone_fcurve_to_channel(stored_curves[i], motion_channelbag)
+                if fcurve and ((i > 5 and motion_rot_type != target_rot_type) or
+                               (i >= num_target_curves)):
+                    motion_channelbag.fcurves.remove(fcurve)
+                    fcurve = None
+                if i < num_target_curves:
+                    if not fcurve:
+                        fcurve = add_resampled_bone_curve(bone_name, i, target_rot_type, motion_channelbag)
                     if fcurve:
-                        utils.log_detail(f"Added bone fcurve {bone_name}[{i}]")
-                if fcurve:
-                    fcurve.keyframe_points.clear()
-                    fcurve.keyframe_points.add(num_frames)
-                    fcurve.keyframe_points.foreach_set('co', resampled_data[i])
-                    reset_fcurve_interpolation(fcurve)
+                        fcurve.keyframe_points.clear()
+                        fcurve.keyframe_points.add(num_frames)
+                        fcurve.keyframe_points.foreach_set('co', resampled_data[i])
+                        reset_fcurve_interpolation(fcurve)
 
 
 def blend_key_curves(motion_channel, stored_channel,
@@ -5015,7 +5179,7 @@ def blend_key_curves(motion_channel, stored_channel,
                 reset_fcurve_interpolation(motion_key_curve)
 
 
-def blend_data_curves(motion_channel, stored_channel,
+def blend_data_curves(rig, motion_channel, stored_channel,
                       from_frame, to_frame,
                       use_blend, overwrite, overall_strength,
                       blend_in_frames, blend_out_frames,
@@ -5060,6 +5224,15 @@ def blend_data_curves(motion_channel, stored_channel,
         data_path, array_index = path_id
         motion_data_curve = curves[0]
         stored_data_curve = curves[1]
+        default_eval = 0.0
+        # fetch default values (for missing fcurves) from the rig itself
+        try:
+            prop = rig.path_resolve(data_path)
+            if utils.is_subscriptable(prop):
+                default_eval = prop[array_index]
+            else:
+                default_eval = prop
+        except: ...
 
         if processed_fcurves:
             if motion_data_curve and motion_data_curve in processed_fcurves: continue
@@ -5101,12 +5274,12 @@ def blend_data_curves(motion_channel, stored_channel,
 
         # evaluate the motion curve at each frame ...
         for f, frame in enumerate(sorted_frames):
-            motion_value = evaluate_action_curve(motion_data_curve, frame)
+            motion_value = evaluate_action_curve(motion_data_curve, frame, default_value=default_eval)
 
             # if blending, apply motion blend:
             if use_blend or overwrite:
                 blend_strength = overall_strength if use_blend else 1.0
-                stored_value = evaluate_action_curve(stored_data_curve, frame)
+                stored_value = evaluate_action_curve(stored_data_curve, frame, default_value=default_eval)
 
                 if frame < from_frame or frame > to_frame:
                     blend_strength = 0
@@ -5180,52 +5353,222 @@ def fetch_action_key_curve(channelbag, key_name: str):
     return None
 
 
+def get_bone_rotation_type(rig, bone_name):
+    if rig and bone_name in rig.pose.bones:
+        pose_bone = rig.pose.bones[bone_name]
+        if pose_bone.rotation_mode == "QUATERNION":
+            return RotationType.QUATERNION
+        elif pose_bone.rotation_mode == "AXIS_ANGLE":
+            return RotationType.AXIS_ANGLE
+        else:
+            return RotationType.EULER
+    return RotationType.NONE
+
+
+def get_bone_transform_dict(rig, channelbag):
+    curves_by_bone = {}
+    if channelbag:
+        for fcurve in channelbag.fcurves:
+            if fcurve:
+                data_path = fcurve.data_path
+                if data_path.startswith("pose.bones["):
+                    bone_name = data_path[12:data_path.find('"', 12)]
+                    if bone_name not in curves_by_bone:
+                        curves_by_bone[bone_name] = []
+                    curves_by_bone[bone_name].append(fcurve)
+
+    # build a dictionary of fcurves for the bones
+    bone_dict = {}
+    for bone_name, fcurves in curves_by_bone.items():
+        loc_curves = [None, None, None]
+        rot_curves = [None, None, None, None]
+        sca_curves = [None, None, None]
+        rot_types = { RotationType.QUATERNION: 0,
+                      RotationType.EULER: 0,
+                      RotationType.AXIS_ANGLE: 0 }
+        rot_type_curves = { RotationType.QUATERNION: [],
+                            RotationType.EULER: [],
+                            RotationType.AXIS_ANGLE: [] }
+        num_types = 0
+        # determine bone rotation type
+        rot_type = RotationType.NONE
+        has_curves = True
+        for fcurve in fcurves:
+            # location curves
+            if fcurve.data_path.endswith(".location"):
+                loc_curves[fcurve.array_index] = fcurve
+            # scale
+            elif fcurve.data_path.endswith(".scale"):
+                sca_curves[fcurve.array_index] = fcurve
+            # rotation curvess
+            elif fcurve.data_path.endswith(".rotation_quaternion"):
+                if rot_type == RotationType.NONE: rot_type = RotationType.QUATERNION
+                if rot_types[RotationType.QUATERNION] == 0: num_types += 1
+                rot_types[RotationType.QUATERNION] += 1
+                rot_type_curves[RotationType.QUATERNION].append(fcurve)
+            elif fcurve.data_path.endswith(".rotation_euler"):
+                if rot_type == RotationType.NONE: rot_type = RotationType.EULER
+                if rot_types[RotationType.EULER] == 0: num_types += 1
+                rot_types[RotationType.EULER] += 1
+                rot_type_curves[RotationType.EULER].append(fcurve)
+            elif fcurve.data_path.endswith(".rotation_axis_angle"):
+                if rot_type == RotationType.NONE: rot_type = RotationType.AXIS_ANGLE
+                if rot_types[RotationType.AXIS_ANGLE] == 0: num_types += 1
+                rot_types[RotationType.AXIS_ANGLE] += 1
+                rot_type_curves[RotationType.AXIS_ANGLE].append(fcurve)
+        # if there are multiple rotation type fcurves in the action for this bone
+        if num_types > 1:
+            utils.log_warn(f"Ambiguous rotation curves for bone {bone_name} {rot_types[RotationType.QUATERNION]}/{rot_types[RotationType.EULER]}/{rot_types[RotationType.AXIS_ANGLE]}")
+            rig_rot_type = get_bone_rotation_type(rig, bone_name)
+            # choose the curve type that matches the rig pose bone rotation mode (if they exist)
+            # otherwise go with the first one we found
+            if rot_type != rig_rot_type and rot_types[rig_rot_type] > 0:
+                utils.log_warn(f" - using matching rig bone rotation type: {rig_rot_type}")
+                rot_type = rig_rot_type
+            else:
+                utils.log_warn(f" - using first detected rotation type: {rot_type}")
+        # use only the chosen rotation type fcurves
+        for fcurve in rot_type_curves[rot_type]:
+            rot_curves[fcurve.array_index] = fcurve
+
+        # add to bone transform dictionary
+        bone_dict[bone_name] = (loc_curves, rot_curves, sca_curves, rot_type, has_curves)
+
+    return bone_dict
+
+
+def fetch_action_bone_transform_set_dict(bone_dict, bone_name: str):
+    if bone_name in bone_dict:
+        loc_curves, rot_curves, sca_curves, rot_type, has_curves = bone_dict[bone_name]
+    else:
+        loc_curves = [None, None, None]
+        rot_curves = [None, None, None, None]
+        sca_curves = [None, None, None]
+        rot_type = RotationType.NONE
+        has_curves = False
+    return (loc_curves, rot_curves, sca_curves, rot_type), has_curves
+
+
 def fetch_action_bone_transform_set(channelbag, bone_name: str):
-    # TODO instead build a dict in one pass of transforms[bone_name] = (loc[fx,fy,fz], rot[fw,fx,fy,fz])
+    """Old function for reference"""
     fcurve: bpy.types.FCurve = None
     loc_path = f"pose.bones[\"{bone_name}\"].location"
-    rot_path = f"pose.bones[\"{bone_name}\"].rotation_quaternion"
-    # TODO what if it's not a quaternion?
+    rot_sub_path = f"pose.bones[\"{bone_name}\"].rotation"
     loc_curves = [None, None, None]
     rot_curves = [None, None, None, None]
-    has_loc_curves = False
-    has_rot_curves = False
+    rot_type = RotationType.NONE
+    has_curves = False
     if channelbag:
         for fcurve in channelbag.fcurves:
             if fcurve.data_path == loc_path:
                 loc_curves[fcurve.array_index] = fcurve
-                has_loc_curves = True
-            elif fcurve.data_path == rot_path:
+                has_curves = True
+            elif fcurve.data_path.startswith(rot_sub_path):
                 rot_curves[fcurve.array_index] = fcurve
-                has_rot_curves = True
-    return (loc_curves, rot_curves), has_loc_curves or has_rot_curves
+                has_curves = True
+                if rot_type == RotationType.NONE:
+                    if fcurve.data_path.endswith("_euler"):
+                        rot_type = RotationType.EULER
+                    elif fcurve.data_path.endswith("_axis_angle"):
+                        rot_type = RotationType.AXIS_ANGLE
+                    else:
+                        rot_type = RotationType.QUATERNION
+    return (loc_curves, rot_curves, rot_type), has_curves
+
+
+def eval_curve(curve, frame, default=0.0):
+    try:
+        return curve.evaluate(frame) if curve else default
+    except:
+        return default
+
+
+def evaluate_action_bone_location(loc_curves, frame) -> Vector:
+    try:
+        loc = Vector( (eval_curve(loc_curves[0], frame),
+                       eval_curve(loc_curves[1], frame),
+                       eval_curve(loc_curves[2], frame)) )
+    except:
+        loc = Vector((0,0,0))
+    return loc
+
+
+def evaluate_action_bone_rotation(rot_curves, rot_type, frame) -> Quaternion:
+    if rot_type == RotationType.QUATERNION:
+        try:
+            rot = Quaternion( (eval_curve(rot_curves[0], frame),
+                               eval_curve(rot_curves[1], frame),
+                               eval_curve(rot_curves[2], frame),
+                               eval_curve(rot_curves[3], frame)) )
+        except:
+            rot = Quaternion((1,0,0,0))
+    elif rot_type == RotationType.EULER:
+        try:
+            rot = Euler( (eval_curve(rot_curves[0], frame),
+                          eval_curve(rot_curves[1], frame),
+                          eval_curve(rot_curves[2], frame)) ).to_quaternion()
+        except:
+            rot = Quaternion((1,0,0,0))
+    elif rot_type == RotationType.AXIS_ANGLE:
+        try:
+            angle = eval_curve(rot_curves[0], frame)
+            axis = (eval_curve(rot_curves[1], frame),
+                    eval_curve(rot_curves[2], frame),
+                    eval_curve(rot_curves[3], frame))
+            rot = utils.axis_angle_to_quaternion(axis, angle)
+        except:
+            rot = Quaternion((1,0,0,0))
+    else:
+        rot = Quaternion((1,0,0,0))
+    return rot
+
+
+def evaluate_action_bone_scale(sca_curves, frame) -> Vector:
+    try:
+        sca = Vector( (eval_curve(sca_curves[0], frame, default=1.0),
+                       eval_curve(sca_curves[1], frame, default=1.0),
+                       eval_curve(sca_curves[2], frame, default=1.0)) )
+    except:
+        sca = Vector((1,1,1))
+    return sca
 
 
 def evaluate_action_bone_transform_set(transform_set: tuple, frame: int):
-    loc_curves, rot_curves = transform_set
-    try:
-        loc = Vector((loc_curves[0].evaluate(frame),
-                      loc_curves[1].evaluate(frame),
-                      loc_curves[2].evaluate(frame)))
-    except:
-        loc = Vector((0,0,0))
-    try:
-        rot = Quaternion((rot_curves[0].evaluate(frame),
-                          rot_curves[1].evaluate(frame),
-                          rot_curves[2].evaluate(frame),
-                          rot_curves[3].evaluate(frame)))
-    except:
-        rot = Quaternion((1,0,0,0))
-    return loc, rot
+    loc_curves, rot_curves, sca_curves, rot_type = transform_set
+    loc = evaluate_action_bone_location(loc_curves, frame)
+    rot = evaluate_action_bone_rotation(rot_curves, rot_type, frame)
+    sca = evaluate_action_bone_scale(sca_curves, frame)
+    return loc, rot, sca
 
 
-def evaluate_action_curve(key_curve: tuple, frame: int):
+def evaluate_action_curve(key_curve: tuple, frame: int, default_value=0.0):
     try:
         value = key_curve.evaluate(frame)
     except:
-        value = 0.0
+        value = default_value
     return value
 #endregion
+
+
+def get_rig_actions(rig: bpy.types.Object, actions: dict=None) :
+    if not actions:
+        actions = {}
+    ob_action, ob_slot = utils.safe_get_action_slot(rig)
+    if ob_action:
+        actions.setdefault(ob_action.name, [])
+        actions[ob_action.name].append((rig, ob_slot, ob_slot.target_id_type))
+        if utils.object_has_shape_keys(rig):
+            key_action, key_slot = utils.safe_get_action_slot(rig.data.shape_keys)
+            if key_action:
+                actions.setdefault(key_action.name, [])
+                actions[key_action.name].append((rig, key_slot, key_slot.target_id_type))
+        data_action, data_slot = utils.safe_get_action_slot(rig, rig.data)
+        if data_action:
+            actions.setdefault(data_action.name, [])
+            actions[data_action.name].append((rig, data_slot, data_slot.target_id_type))
+    for child in rig.children:
+        get_rig_actions(child, actions=actions)
+    return actions
 
 
 #region Operators
@@ -6377,8 +6720,8 @@ class CCICMotionBlend(bpy.types.Operator):
                         bone_item.name = bone.name
 
                 keys = []
-                for obj in arm.children:
-                    if utils.object_exists_is_mesh(obj) and utils.object_has_shape_keys(obj):
+                for obj in utils.get_child_meshes(arm):
+                    if utils.object_exists_has_shape_keys(obj):
                         for i, key in enumerate(obj.data.shape_keys.key_blocks):
                             if i > 0 and key.name not in keys:
                                 keys.append(key.name)

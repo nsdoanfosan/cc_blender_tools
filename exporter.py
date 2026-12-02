@@ -113,7 +113,7 @@ def remove_modifiers_for_export(chr_cache, objects, reset_pose, rig=None):
     obj : bpy.types.Object
     for obj in objects:
         if reset_pose:
-            if obj.type == "MESH" and obj.data.shape_keys and obj.data.shape_keys.key_blocks:
+            if utils.object_has_shape_keys(obj):
                 utils.safe_set_action(obj.data.shape_keys, None)
         if chr_cache:
             obj_cache = chr_cache.get_object_cache(obj)
@@ -166,7 +166,7 @@ def prep_export(context, chr_cache, new_name, objects, json_data, old_path, new_
             # remove everything not part of the character for blend file exports.
             arm = get_export_armature(chr_cache, objects)
             for obj in bpy.data.objects:
-                if not (obj == arm or obj.parent == arm or chr_cache.has_object(obj)):
+                if not (obj == arm or utils.is_child_of(arm, obj) or chr_cache.has_object(obj)):
                     utils.log_info(f"Removing {obj.name} from blend file")
                     bpy.data.objects.remove(obj)
 
@@ -230,7 +230,7 @@ def prep_export(context, chr_cache, new_name, objects, json_data, old_path, new_
         export_mats = []
         for obj in objects:
             obj_cache = chr_cache.get_object_cache(obj)
-            if obj_cache and obj.type == "MESH":
+            if obj_cache and utils.object_exists_is_mesh(obj):
                 for mat in obj.data.materials:
                     mat_cache = chr_cache.get_material_cache(mat)
                     if mat and mat_cache and mat not in export_mats:
@@ -712,11 +712,12 @@ def restore_export(export_changes : list):
         op = info[0]
         if op == "OBJECT_RENAME":
             obj = info[1]
-            utils.force_object_name(obj, info[2])
-            if obj.type == "MESH" and obj.data:
-                utils.force_mesh_name(obj.data, info[3])
-            if obj.type == "ARMATURE" and obj.data:
-                utils.force_armature_name(obj.data, info[3])
+            if utils.object_exists(obj):
+                utils.force_object_name(obj, info[2])
+                if obj.type == "MESH" and obj.data:
+                    utils.force_mesh_name(obj.data, info[3])
+                if obj.type == "ARMATURE" and obj.data:
+                    utils.force_armature_name(obj.data, info[3])
         elif op == "MATERIAL_RENAME":
             mat = info[1]
             utils.force_material_name(mat, info[2])
@@ -1153,7 +1154,7 @@ def get_export_objects(chr_cache, include_selected = True, only_objects=None):
             for obj in chr_objects:
                 obj_cache = chr_cache.get_object_cache(obj)
                 if obj_cache.is_mesh() and not obj_cache.disabled:
-                    if obj.parent == arm:
+                    if utils.is_child_of(arm, obj):
                         utils.unhide(obj)
                         if obj not in objects:
                             utils.log_info(f"   Found Character Object: {obj.name}")
@@ -1260,7 +1261,8 @@ def create_T_pose_action(arm, objects, export_strips):
     # create T-Pose action
     if "0_T-Pose" not in bpy.data.actions and utils.pose_mode_to(arm):
         action : bpy.types.Action = bpy.data.actions.new("0_T-Pose")
-        utils.safe_set_action(arm, action)
+        slot, channel = rigutils.add_action_ob_slot_channelbag(action, arm, reuse=True)
+        utils.safe_set_action(arm, action, slot=slot)
 
         bones.select_all_bones(arm, select=True, clear_active=True)
 
@@ -1277,7 +1279,8 @@ def create_T_pose_action(arm, objects, export_strips):
     # or re-use T-Pose action
     else:
         action = bpy.data.actions["0_T-Pose"]
-        utils.safe_set_action(arm, action)
+        slot = utils.get_action_slot(action, target_obj=arm)
+        utils.safe_set_action(arm, action, slot=slot)
 
     # push T-Pose to NLA if exporting strips
     if export_strips:
@@ -1614,7 +1617,7 @@ def update_facial_profile_json(chr_cache, all_objects, json_data, chr_name):
     # all remaining shapes go into custom expressions
     custom = []
     for obj in objects:
-        if obj.type == "MESH" and obj.data.shape_keys:
+        if utils.object_has_shape_keys(obj):
             i = 0
             for key_block in obj.data.shape_keys.key_blocks:
                 shape_name = key_block.name
@@ -2186,7 +2189,7 @@ def update_to_unity(self, context, chr_cache, export_anim, include_selected):
     utils.log_timer("Done Character Export.")
 
 
-def export_rigify(self, context, chr_cache, export_anim, file_path, include_selected):
+def export_rigify(self, context, chr_cache, export_anim, file_path, include_selected, keep_rig_name):
     props = vars.props()
     prefs = vars.prefs()
 
@@ -2258,7 +2261,14 @@ def export_rigify(self, context, chr_cache, export_anim, file_path, include_sele
         utils.clear_selected_objects()
         rigging.select_motion_export_objects(export_objects)
 
-    armature_object, armature_data = rigutils.rename_armature(export_rig, name)
+    if keep_rig_name:
+        org_name = arm.name
+        if org_name.lower().endswith("_rigify"):
+            org_name = org_name[:-7]
+    else:
+        org_name = name
+    # don't call the armature
+    armature_object, armature_data = rigutils.rename_armature(export_rig, org_name)
 
     # export as fbx
     bpy.ops.export_scene.fbx(filepath=file_path,
@@ -2276,15 +2286,16 @@ def export_rigify(self, context, chr_cache, export_anim, file_path, include_sele
             mesh_smooth_type = ("FACE" if self.export_face_smoothing else "OFF"),
             use_mesh_modifiers = False)
 
-    if prefs.rigify_export_t_pose:
+    if prefs.rigify_export_t_pose and t_pose_action:
         bones.clear_pose(export_rig)
 
         # put t-pose back on armature
-        utils.safe_set_action(export_rig, t_pose_action)
+        t_pose_slot = utils.get_action_slot(t_pose_action, target_obj=export_rig)
+        utils.safe_set_action(export_rig, t_pose_action, slot=t_pose_slot)
 
         bpy.context.view_layer.update()
 
-        # write HIK profile for RIGIFY
+        # write T-pose HIK profile for RIGIFY
         hik_path = os.path.join(dir, name + ".3dxProfile")
         if prefs.rigify_export_naming == "METARIG":
             hik_template = hik.RIGIFY_METARIG_PROFILE_TEMPLATE
@@ -2485,6 +2496,8 @@ class CC3Export(bpy.types.Operator):
         description="Copy textures with the character, if exporting to a new location")
     export_face_smoothing: bpy.props.BoolProperty(name = "Face Smoothing Groups", default = False,
         description="Export FBX with face smoothing groups. (Can solve blocky faces / split normals issues in game engines)")
+    keep_rig_name: bpy.props.BoolProperty(name = "Keep Rigify Rig Name", default = False,
+        description="Use the current rig name for Rigify mesh and motion exports")
 
     check_valid = True
     check_report = []
@@ -2526,7 +2539,7 @@ class CC3Export(bpy.types.Operator):
 
         elif chr_cache and self.param == "EXPORT_RIGIFY":
 
-            export_rigify(self, context, chr_cache, self.include_anim, self.filepath, self.include_selected)
+            export_rigify(self, context, chr_cache, self.include_anim, self.filepath, self.include_selected, self.keep_rig_name)
             self.report({'INFO'}, "Export from Rigified Done!")
             self.error_report()
 

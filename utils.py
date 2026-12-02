@@ -160,6 +160,14 @@ def message_box_multi(title = "Info", icon = 'INFO', messages = None):
     bpy.context.window_manager.popup_menu(draw, title = title, icon = icon)
 
 
+def icmp(a: str, b: str) -> bool:
+    return a.casefold() == b.casefold()
+
+
+def icontains(s: str, search: str) -> bool:
+    return search.casefold() in s.casefold()
+
+
 def unique_name(name, no_version = False):
     """Generate a unique name for the node or property to quickly
        identify texture nodes or nodes with parameters."""
@@ -344,7 +352,7 @@ def search_up_path(path, folder):
 
 def object_has_material(obj, name):
     name = name.lower()
-    if obj.type == "MESH":
+    if object_exists_is_mesh(obj):
         for mat in obj.data.materials:
             if mat and name in mat.name.lower():
                 return True
@@ -373,7 +381,7 @@ def object_exists_is_mesh(obj):
         return False
 
 
-def object_exists_has_shape_keys(obj):
+def object_exists_has_shape_keys(obj: bpy.types.Object):
     """Test if Object: obj still exists as an object in the scene, and is a mesh."""
     if obj is None:
         return False
@@ -749,9 +757,10 @@ def count_maps(*maps):
 
 
 def key_count(obj: bpy.types.Object):
-    if obj.data.shape_keys and obj.data.shape_keys.key_blocks:
+    try:
         return len(obj.data.shape_keys.key_blocks)
-    return 0
+    except:
+        return 0
 
 
 def dimensions(x):
@@ -928,7 +937,7 @@ def duplicate_object(obj, duplicate_actions=False, keep_actions=False) -> bpy.ty
             obj_action, obj_slot = safe_get_action_slot(obj)
             if not duplicate_actions:
                 safe_set_action(obj, None, create=False)
-            if obj.type == "MESH":
+            if object_has_shape_keys(obj):
                 key_action, key_slot = safe_get_action_slot(obj.data.shape_keys)
                 if not duplicate_actions:
                     safe_set_action(obj.data.shape_keys, None, create=False)
@@ -963,7 +972,7 @@ def remove_all_shape_keys(obj: bpy.types.Object):
     #    keys.reverse() # make sure basis is last to be removed...
     #    for key in keys:
     #        obj.shape_key_remove(key)
-    if obj and obj.data.shape_keys and obj.data.shape_keys.key_blocks:
+    if object_exists_has_shape_keys(obj):
         sms = store_mode_selection_state()
         set_active_object(obj, True)
         bpy.ops.object.shape_key_remove(all=True, apply_mix=False)
@@ -1285,7 +1294,7 @@ def try_select_child_objects(obj):
 
 def add_child_objects(obj, objects, follow_armatures=False, of_type=None):
     for child in obj.children:
-        if child not in objects:
+        if object_exists(child) and child not in objects:
             if child.type == "ARMATURE" and not follow_armatures:
                 continue
             if not of_type or child.type == of_type:
@@ -1296,18 +1305,24 @@ def add_child_objects(obj, objects, follow_armatures=False, of_type=None):
 
 def expand_with_child_objects(objects, follow_armatures=False, of_type=None):
     for obj in objects:
-        if obj.type == "ARMATURE" and not follow_armatures:
-            continue
-        add_child_objects(obj, objects, follow_armatures, of_type)
+        if object_exists(obj):
+            if obj.type == "ARMATURE" and not follow_armatures:
+                continue
+            add_child_objects(obj, objects, follow_armatures, of_type)
 
 
-def get_child_objects(obj, include_parent=False, follow_armatures=False, of_type=None):
+def get_child_objects(obj, include_parent=True, follow_armatures=True, of_type=None):
     objects = []
-    if include_parent:
-        if not of_type or obj.type == of_type:
-            objects.append(obj)
-    add_child_objects(obj, objects, follow_armatures, of_type)
+    if object_exists(obj):
+        if include_parent:
+            if not of_type or obj.type == of_type:
+                objects.append(obj)
+        add_child_objects(obj, objects, follow_armatures, of_type)
     return objects
+
+
+def get_child_meshes(obj, follow_armatures=True):
+    return get_child_objects(obj, follow_armatures=follow_armatures, of_type="MESH")
 
 
 def try_select_object(obj, clear_selection = False):
@@ -1379,18 +1394,20 @@ def get_armatures_from_objects(objects):
 
 
 def get_armature_from_object(obj):
-    arm = None
-    if obj.type == "ARMATURE":
-        arm = obj
-    elif obj.type == "MESH" and obj.parent and obj.parent.type == "ARMATURE":
-        arm = obj.parent
-    return arm
+    try:
+        if obj.type == "ARMATURE":
+            arm = obj
+        elif obj.type == "MESH" and obj.parent and obj.parent.type == "ARMATURE":
+            arm = obj.parent
+        return arm
+    except:
+        return None
 
 
-def is_child_of(obj, test):
-    """Returns True if obj is a child or sub-child of test"""
+def is_child_of(parent, test):
+    """Returns True if test is a child or sub-child of parent"""
     while test.parent:
-        if test.parent == obj:
+        if test.parent == parent:
             return True
         test = test.parent
     return False
@@ -1403,10 +1420,8 @@ def get_topmost_object(objects):
         return objects[0]
     else:
         for obj in objects:
-            for test in objects:
-                if obj != test:
-                    if not is_child_of(obj, test):
-                        return obj
+            if obj.parent not in objects:
+                return obj
     return None
 
 
@@ -1445,6 +1460,18 @@ def array_to_color(arr, to_srgb=False, to_linear=False):
         return Color((srgb_to_linearx(r), srgb_to_linearx(g), srgb_to_linearx(b)))
     else:
         return Color((r,g,b))
+
+
+def color_to_array(col, to_srgb=False, to_linear=False):
+    r = col[0]
+    g = col[1]
+    b = col[2]
+    if to_srgb:
+        return [linear_to_srgbx(r), linear_to_srgbx(g), linear_to_srgbx(b)]
+    elif to_linear:
+        return [srgb_to_linearx(r), srgb_to_linearx(g), srgb_to_linearx(b)]
+    else:
+        return [r,g,b]
 
 
 def color_filter(color: Color, filter: Color):
@@ -1507,78 +1534,41 @@ def delete_objects(objects, log=False):
 
 
 def delete_object(obj):
-    if object_exists(obj):
+    try:
+        data = obj.data
+    except:
+        data = None
+    try:
+        bpy.data.objects.remove(obj)
+    except: ...
+    if data:
         try:
-            data = obj.data
-        except:
-            data = None
-        if data:
             if obj.type == "MESH":
-                try:
-                    bpy.data.meshes.remove(data)
-                except:
-                    pass
+                bpy.data.meshes.remove(data)
             elif obj.type == "ARMATURE":
-                try:
-                    bpy.data.armatures.remove(data)
-                except:
-                    pass
+                bpy.data.armatures.remove(data)
             elif obj.type == "LIGHT":
-                try:
-                    bpy.data.lights.remove(data)
-                except:
-                    pass
+                bpy.data.lights.remove(data)
             elif obj.type == "CAMERA":
-                try:
-                    bpy.data.camera.remove(data)
-                except:
-                    pass
+                bpy.data.camera.remove(data)
             elif obj.type == "CURVE" or obj.type=="SURFACE" or obj.type == "FONT":
-                try:
-                    bpy.data.curves.remove(data)
-                except:
-                    pass
+                bpy.data.curves.remove(data)
             elif obj.type == "META":
-                try:
-                    bpy.data.metaballs.remove(data)
-                except:
-                    pass
+                bpy.data.metaballs.remove(data)
             elif obj.type == "VOLUME":
-                try:
-                    bpy.data.volumes.remove(data)
-                except:
-                    pass
+                bpy.data.volumes.remove(data)
             elif obj.type == "GPENCIL":
-                try:
-                    bpy.data.grease_pencils.remove(data)
-                except:
-                    pass
+                bpy.data.grease_pencils.remove(data)
             elif obj.type == "LATICE":
-                try:
-                    bpy.data.lattices.remove(data)
-                except:
-                    pass
+                bpy.data.lattices.remove(data)
             elif obj.type == "EMPTY":
-                try:
-                    if obj.data:
-                        if obj.data.type == "IMAGE":
-                            bpy.data.images.remove(data)
-                except:
-                    pass
+                if data.type == "IMAGE":
+                    bpy.data.images.remove(data)
             elif obj.type == "LIGHT_PROBE":
-                try:
-                    bpy.data.lightprobes.remove(data)
-                except:
-                    pass
+                bpy.data.lightprobes.remove(data)
             elif obj.type == "SPEAKER":
-                try:
-                    bpy.data.speakers.remove(data)
-                except:
-                    pass
-        try:
-            bpy.data.objects.remove(obj)
-        except:
-            pass
+                bpy.data.speakers.remove(data)
+        except: ...
 
 
 def delete_actions(actions):
@@ -1619,13 +1609,9 @@ def show(obj: bpy.types.Object, show=True, render=False):
 
 
 def hide(obj: bpy.types.Object, hide=True, render=False):
-    try:
-        obj.hide_set(hide)
-        if render:
-            obj.hide_render = hide
-        return True
-    except:
-        return False
+    obj.hide_set(hide)
+    if render:
+        obj.hide_render = hide
 
 
 def unhide(obj):
@@ -1692,7 +1678,7 @@ def get_context_character(context, strict=False):
 
         # if the context object is an armature or child of armature that is not part of this chr_cache
         # clear the chr_cache, as this is a separate generic character.
-        if obj and not obj_cache:
+        if object_exists(obj) and not obj_cache:
             if not chr_cache.is_related_object(obj):
                 if obj.type == "ARMATURE" and obj != arm:
                     chr_cache = None
@@ -1904,9 +1890,21 @@ def store_render_visibility_state(objects=None):
         objects = [objects]
     for obj in objects:
         if object_exists(obj):
-            visible = obj.visible_get()
-            render = not obj.hide_render
-            rv[obj.name] = [visible, render]
+            rv[obj.name] = {
+                "visible": obj.visible_get(),
+                "render": not obj.hide_render,
+                "show_name": obj.show_name,
+                "show_axis": obj.show_axis,
+                "show_wire": obj.show_wire,
+                "show_all_edges": obj.show_all_edges,
+                "show_texture_space": obj.show_texture_space,
+                "show_shadows": obj.display.show_shadows,
+                "show_in_front": obj.show_in_front,
+                "color": obj.color,
+                "display_type": obj.display_type,
+                "show_bounds": obj.show_bounds,
+                "display_bounds_type": obj.display_bounds_type,
+            }
     return rv
 
 
@@ -1916,10 +1914,21 @@ def restore_render_visibility_state(rv):
         if obj_name in bpy.data.objects:
             obj = bpy.data.objects[obj_name]
             if object_exists(obj):
-                visible, render = rv[obj.name]
+                vis = rv[obj.name]
                 try:
-                    obj.hide_render = not render
-                    hide(obj, not visible)
+                    obj.hide_render = not vis["render"]
+                    show(obj, vis["visible"])
+                    obj.show_name = vis["show_name"]
+                    obj.show_axis = vis["show_axis"]
+                    obj.show_wire = vis["show_wire"]
+                    obj.show_all_edges = vis["show_all_edges"]
+                    obj.show_texture_space = vis["show_texture_space"]
+                    obj.display.show_shadows = vis["show_shadows"]
+                    obj.show_in_front = vis["show_in_front"]
+                    obj.color = vis["color"]
+                    obj.display_type = vis["display_type"]
+                    obj.show_bounds = vis["show_bounds"]
+                    obj.display_bounds_type = vis["display_bounds_type"]
                 except:
                     pass
 
@@ -1965,7 +1974,7 @@ def reset_object_transform(obj: bpy.types.Object):
     obj.location = Vector((0,0,0))
     obj.rotation_quaternion = Quaternion((1.0, 0.0, 0.0, 0.0))
     obj.rotation_euler = Euler((0.0, -0.0, 0.0), 'XYZ')
-    obj.rotation_axis_angle = [0,0,0,0]
+    obj.rotation_axis_angle = [0,0,1,0]
 
 
 def get_region_3d(context=None):
@@ -2147,16 +2156,17 @@ def make_action_slot(action, slot_type, slot_name):
     return None
 
 
-def get_action_slot(action: bpy.types.Action, slot_type: str=None, slot_id=None):
+def get_action_slot(action: bpy.types.Action, slot_type: str=None, slot_id=None, target_obj: bpy.types.Object=None, create=False):
     if action and B440():
+        if target_obj and not slot_type:
+            slot_type = get_slot_type_for(target_obj)
         for slot in action.slots:
-            print(f"slot.target_id_type={slot.target_id_type}, slot.identifier={slot.identifier} == slot_type={slot_type}, slot_id={slot_id}")
             if slot_type and slot.target_id_type == slot_type:
                 return slot
             if slot_id and slot.identifier == slot_id:
                 return slot
             # fall back to creating a slot if the type is supplied
-            if slot_type:
+            if slot_type and create:
                 action.slots.new(slot_type, slot_id if slot_id else slot_type.capitalize())
     return None
 
@@ -2182,23 +2192,14 @@ def find_action_slot(action, slot_type=None, slot_name=None, slot_id=None):
     return None
 
 
-def get_slot_type_for(obj):
-    T = type(obj)
-    slot_type = "OBJECT"
-    if T is bpy.types.Key:
-        slot_type = "KEY"
-    if (T is bpy.types.Light or
-        T is bpy.types.SpotLight or
-        T is bpy.types.SunLight or
-        T is bpy.types.AreaLight or
-        T is bpy.types.PointLight):
-        slot_type = "LIGHT"
-    if T is bpy.types.Camera:
-        slot_type = "CAMERA"
-    return slot_type
+def get_slot_type_for(obj: bpy.types.Object):
+    try:
+        return obj.animation_data.action_slot.target_id_type
+    except:
+        return "OBJECT"
 
 
-def set_action_slot(obj, action, slot=None):
+def set_action_slot(obj, action, slot=None, create=False):
     """Blender 4.4+ Only:
        Set the obj.animation_data.action_slot to the supplied slot or
        the first action slot with the matching slot_type"""
@@ -2208,7 +2209,7 @@ def set_action_slot(obj, action, slot=None):
             return True
         else:
             slot_type = get_slot_type_for(obj)
-            slot = get_action_slot(action, slot_type=slot_type)
+            slot = get_action_slot(action, slot_type=slot_type, create=create)
             if slot:
                 obj.animation_data.action_slot = slot
                 return True
@@ -2237,18 +2238,18 @@ def safe_get_action_slot(obj) -> bpy.types.Action:
     return None, None
 
 
-def safe_set_action(obj, action, create=True, slot=None):
+def safe_set_action(obj, action, slot=None, create=True, create_slot=False):
     result = False
     if obj:
-        #try:
+        try:
             if create and not obj.animation_data:
                 obj.animation_data_create()
             if obj.animation_data:
                 obj.animation_data.action = action
-                result = set_action_slot(obj, action, slot)
-        #except Exception as e:
-        #    action_name = action.name if action else "None"
-        #    log_error(f"Unable to set action {action_name} to {obj.name}", e)
+                result = set_action_slot(obj, action, slot=slot, create=create_slot)
+        except Exception as e:
+            action_name = action.name if action else "None"
+            log_error(f"Unable to set action {action_name} to {obj.name}", e)
     return result
 
 
@@ -2324,8 +2325,11 @@ def get_action_fcurves(action: bpy.types.Action) -> List[bpy.types.FCurve]:
     return fcurves
 
 
-def get_action_channelbag(action: bpy.types.Action, slot=None, slot_type=None):
+def get_action_channelbag(action: bpy.types.Action, slot=None, slot_type=None, create_slot=False):
+    """Warning creating slot on the fly can cause access violations"""
     if not action:
+        return None
+    if B440() and (not slot and not slot_type):
         return None
     if B440() and (slot or slot_type):
         if not action.layers:
@@ -2337,7 +2341,7 @@ def get_action_channelbag(action: bpy.types.Action, slot=None, slot_type=None):
         else:
             strip = layer.strips[0]
         if slot_type and not slot:
-            slot = get_action_slot(action, slot_type=slot_type)
+            slot = get_action_slot(action, slot_type=slot_type, create=create_slot)
         if slot:
             channelbag = strip.channelbag(slot, ensure=True)
             if channelbag:
@@ -2362,7 +2366,7 @@ def get_action_targets(obj):
     targets = []
     if object_exists_is_armature(obj):
         targets.append(obj)
-    elif object_exists_is_mesh(obj):
+    elif object_exists_has_shape_keys(obj):
         targets.append(obj.data.shape_keys)
     elif object_exists_is_light(obj) or object_exists_is_camera(obj):
         targets.append(obj)
@@ -2507,6 +2511,12 @@ def B500():
 
 def B510():
     return is_blender_version("5.1.0")
+
+def B520():
+    return is_blender_version("5.2.0")
+
+def B530():
+    return is_blender_version("5.3.0")
 
 VER_CACHE = {}
 def is_blender_version(version: str, test = "GTE"):
@@ -2717,6 +2727,11 @@ def md5sum(filename):
     return hash.hexdigest()
 
 
+def is_subscriptable(p):
+    subscriptable = hasattr(p, "__getitem__")
+    return subscriptable
+
+
 def store_object_state(objects=None):
     """Store object & mesh/armature and material names and slots."""
     if objects is None:
@@ -2733,10 +2748,10 @@ def store_object_state(objects=None):
                 for mat in obj.data.materials:
                     if material_exists(mat) and mat not in obj_state:
                         obj_state[mat] = { "name": mat.name }
-                if obj.data.shape_keys and obj.data.shape_keys.key_blocks:
-                    obj_state[obj]["action"] = safe_get_action(obj.data.shape_keys)
+                if object_has_shape_keys(obj):
+                    obj_state[obj]["action"] = safe_get_action_slot(obj.data.shape_keys)
             if obj.type == "ARMATURE":
-                obj_state[obj]["action"] = safe_get_action(obj)
+                obj_state[obj]["action"] = safe_get_action_slot(obj)
     return obj_state
 
 
@@ -2762,12 +2777,14 @@ def restore_object_state(obj_state):
                         if obj.material_slots[i].material != mat:
                             obj.material_slots[i].material = mat
                     if "action" in state:
-                        safe_set_action(obj.data.shape_keys, state["action"])
+                        action, slot = state["action"]
+                        safe_set_action(obj.data.shape_keys, action, slot=slot)
                 elif obj.type == "ARMATURE":
                     if restore_name:
                         force_armature_name(obj.data, state["names"][1])
                     if "action" in state:
-                        safe_set_action(obj, state["action"])
+                        action, slot = state["action"]
+                        safe_set_action(obj, action, slot=slot)
         elif type(item) is bpy.types.Material:
             mat: bpy.types.Material = item
             if material_exists(mat):
@@ -2780,7 +2797,7 @@ def reset_shape_keys(objects, exclude=None):
     if T is not list and T is not tuple:
         objects = [objects]
     for obj in objects:
-        if obj.type == "MESH":
+        if object_has_shape_keys(obj):
             # disable shape key lock
             obj.show_only_shape_key = False
             # reset all shape keys to zero
@@ -3007,8 +3024,8 @@ def get_transform_rotation(obj: bpy.types.Object) -> Quaternion:
         if obj.rotation_mode == "QUATERNION":
             return obj.rotation_quaternion.copy()
         elif obj.rotation_mode == "AXIS_ANGLE":
-            axis = obj.rotation_axis_angle[0:3]
-            angle = obj.rotation_axis_angle[3]
+            angle = obj.rotation_axis_angle[0]
+            axis = obj.rotation_axis_angle[1:]
             return axis_angle_to_quaternion(axis, angle)
         else:
             return obj.rotation_euler.to_quaternion()

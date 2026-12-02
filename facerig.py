@@ -34,10 +34,9 @@ def shrink_slider_coords(coords, by_length):
 
 def objects_have_shape_key(objects, shape_key_name):
     for obj in objects:
-        if obj.type == "MESH":
-            if obj.data.shape_keys and obj.data.shape_keys.key_blocks:
-                if shape_key_name in obj.data.shape_keys.key_blocks:
-                    return True
+        if utils.object_has_shape_keys(obj):
+            if shape_key_name in obj.data.shape_keys.key_blocks:
+                return True
     return False
 
 
@@ -46,10 +45,9 @@ def get_objects_shape_key_name(objects, shape_key_name, try_substitutes=False):
     if shape_key_name.startswith("Teeth_") or shape_key_name.startswith("Dummy_"):
         return shape_key_name
     for obj in objects:
-        if obj.type == "MESH":
-            if obj.data.shape_keys and obj.data.shape_keys.key_blocks:
-                if shape_key_name in obj.data.shape_keys.key_blocks:
-                    return shape_key_name
+        if utils.object_has_shape_keys(obj):
+            if shape_key_name in obj.data.shape_keys.key_blocks:
+                return shape_key_name
     if try_substitutes:
         if shape_key_name.endswith("_L"):
             shape_key_name = shape_key_name[:-2] + "_Left"
@@ -58,10 +56,9 @@ def get_objects_shape_key_name(objects, shape_key_name, try_substitutes=False):
         else:
             return None
         for obj in objects:
-            if obj.type == "MESH":
-                if obj.data.shape_keys and obj.data.shape_keys.key_blocks:
-                    if shape_key_name in obj.data.shape_keys.key_blocks:
-                        return shape_key_name
+            if utils.object_has_shape_keys(obj):
+                if shape_key_name in obj.data.shape_keys.key_blocks:
+                    return shape_key_name
     return None
 
 
@@ -1790,11 +1787,6 @@ def get_driven_expressions(chr_cache):
     return driven_expressions
 
 
-def add_expression_to_mesh(mesh, expression):
-    if not mesh.data.shape_keys.key_blocks:
-        mesh.add
-
-
 def add_missing_expressions(chr_cache):
     driven_expressions = get_driven_expressions(chr_cache)
     head: bpy.types.Object = meshutils.get_head_body_object(chr_cache)
@@ -1892,11 +1884,11 @@ def generate_arkit_proxy(chr_cache):
             proxy_mesh = None
             for obj in objects:
                 utils.move_object_to_scene_collections(obj, chr_collections)
-                if obj.type == "ARMATURE":
+                if utils.object_exists_is_armature(obj):
                     obj.name = rig_name
                     obj.data.name = rig_name
                     proxy_rig = obj
-                elif obj.type == "MESH":
+                elif utils.object_exists_is_mesh(obj):
                     obj.name = mesh_name
                     obj.data.name = mesh_name
                     proxy_mesh = obj
@@ -2081,7 +2073,7 @@ def load_csv(chr_cache, file_path):
                 keys = facerig_data.ARKIT_SHAPE_KEY_TARGETS[facial_profile].keys()
                 key_action = utils.make_action(f"{chr_cache.get_name()}_ARKit_Proxy_Head", slot_type="KEY", clear=True, reuse=True)
                 arm_action = utils.make_action(f"{chr_cache.get_name()}_ARKit_Proxy", slot_type="OBJECT", clear=True, reuse=True)
-                key_channel = utils.get_action_channelbag(key_action, slot_type="KEY")
+                key_slot, key_channel = rigutils.add_action_key_slot_channelbag(key_action, proxy_mesh, reuse=True, clear=True)
                 if key_channel:
                     for key in keys:
                         fcurve = key_channel.fcurves.new(f"key_blocks[\"{key}\"].value")
@@ -2089,8 +2081,8 @@ def load_csv(chr_cache, file_path):
                             if tcurve.name.lower() == key.lower():
                                 tcurve.to_fcurve(fcurve)
                                 break
-                utils.safe_set_action(proxy_mesh.data.shape_keys, key_action)
-            bone_channel = utils.get_action_channelbag(arm_action, slot_type="OBJECT")
+                utils.safe_set_action(proxy_mesh.data.shape_keys, key_action, slot=key_slot)
+            bone_slot, bone_channel = rigutils.add_action_ob_slot_channelbag(arm_action, proxy_rig, reuse=True, clear=True)
             if bone_channel:
                 for tcurve_name, bone_def in facerig_data.ARK_BONE_TARGETS.items():
                     for tcurve in tcurves:
@@ -2104,7 +2096,7 @@ def load_csv(chr_cache, file_path):
                             data_path = bone.path_from_id(prop)
                             fcurve = bone_channel.fcurves.new(data_path, index=index)
                             tcurve.to_fcurve(fcurve, rotation)
-            utils.safe_set_action(proxy_rig, arm_action)
+            utils.safe_set_action(proxy_rig, arm_action, slot=bone_slot)
 
 
 def get_arkit_proxy_prop(proxy_rig, prop):

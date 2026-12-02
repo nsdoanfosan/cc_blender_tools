@@ -119,7 +119,7 @@ class LinkActor():
                 # force create an RLX Cache for staging cache
                 self.actor_cache = self.get_rlx_cache(create=True)
             else:
-                self.actor_cache = props.get_character_cache(self.object)
+                self.actor_cache = props.get_character_cache(self.object, None)
         else:
             self.object = obj_or_actor_cache.get_primary_object()
             self.actor_cache = obj_or_actor_cache
@@ -147,28 +147,37 @@ class LinkActor():
     def get_chr_cache(self):
         props = vars.props()
         if self.object:
-            if self.actor_cache.cache_type() in ["AVATAR", "PROP"]:
-                return self.actor_cache
-            if self.object.type == "ARMATURE" or self.object.type == "MESH":
-                self.actor_cache = props.get_character_cache(self.object)
-                return self.actor_cache
+            if self.actor_cache:
+                if self.actor_cache.cache_type() in ["AVATAR", "PROP"]:
+                    return self.actor_cache
+            else:
+                if utils.object_exists_is_armature(self.object) or utils.object_exists_is_mesh(self.object):
+                    self.actor_cache = props.get_character_cache(self.object, None)
+                    return self.actor_cache
         return None
 
     def get_rlx_cache(self, create=False):
         props = vars.props()
         if self.object:
-            if self.actor_cache and self.actor_cache.cache_type() in ["LIGHT", "CAMERA"]:
-                return self.actor_cache
-            if self.object.type == "LIGHT" or self.object.type == "CAMERA":
-                self.actor_cache = props.get_staging_cache(self.object, create=create)
-                return self.actor_cache
+            if self.actor_cache:
+                if self.actor_cache.cache_type() in ["LIGHT", "CAMERA"]:
+                    return self.actor_cache
+            else:
+                if self.object.type == "LIGHT" or self.object.type == "CAMERA":
+                    self.actor_cache = props.get_staging_cache(self.object, create=create)
+                    return self.actor_cache
         return None
 
     def get_link_id(self):
-        if self.object:
-            return utils.get_rl_link_id(self.object)
-        elif self.actor_cache:
+        if self.actor_cache:
             return self.actor_cache.get_link_id()
+        elif self.object:
+            obj_link_id = utils.get_rl_link_id(self.object)
+            cache_link_id = self.actor_cache.get_link_id() if self.actor_cache else None
+            if cache_link_id and obj_link_id != cache_link_id:
+                utils.set_rl_link_id(self.object, cache_link_id)
+                return cache_link_id
+            return obj_link_id if obj_link_id else cache_link_id if cache_link_id else None
         return None
 
     def get_primary_object(self):
@@ -301,7 +310,7 @@ class LinkActor():
         return objects
 
     def object_has_sequence_shape_keys(self, obj):
-        if obj.data.shape_keys and obj.data.shape_keys.key_blocks:
+        if utils.object_has_shape_keys(obj):
             for expression_name in self.expressions:
                 if expression_name in obj.data.shape_keys.key_blocks:
                     return True
@@ -317,7 +326,7 @@ class LinkActor():
         objects.sort(key=utils.key_count, reverse=True)
         # collect dictionary of shape keys and their primary key block
         for obj in objects:
-            if obj.data.shape_keys and obj.data.shape_keys.key_blocks:
+            if utils.object_has_shape_keys(obj):
                 for key in obj.data.shape_keys.key_blocks:
                     if key.name not in self.shape_keys:
                         self.shape_keys[key.name] = key
@@ -506,6 +515,16 @@ class LinkData():
                 return actor
         return None
 
+    def remove_sequence_actor(self, link_id):
+        to_remove = []
+        actor: LinkActor = None
+        for actor in self.sequence_actors:
+            utils.log_warn(f"Removing sequence actor: {actor.name} / {actor.get_link_id()}")
+            if actor.get_link_id() == link_id:
+                to_remove.append(actor)
+        for actor in to_remove:
+            self.sequence_actors.remove(actor)
+
     def set_action_settings(self, prefix: str, fake_user, set_keyframes):
         self.motion_prefix = prefix.strip()
         self.use_fake_user = fake_user
@@ -659,8 +678,8 @@ def make_datalink_import_rig(actor: LinkActor, objects: list):
         utils.hide(chr_cache.rig_datalink_rig)
         #utils.log_info(f"Using existing datalink transfer rig: {chr_cache.rig_datalink_rig.name}")
         # add child proxy objects
-        for obj in chr_cache.rig_datalink_rig.children:
-            if utils.object_exists_is_mesh(obj):
+        for obj in utils.get_child_meshes(chr_cache.rig_datalink_rig):
+            if obj not in objects:
                 objects.append(obj)
         utils.restore_render_visibility_state(RV)
         return chr_cache.rig_datalink_rig
@@ -783,19 +802,21 @@ def set_actor_expression_weight(objects, expression_name, weight):
     if objects:
         obj: bpy.types.Object
         for obj in objects:
-            if expression_name in obj.data.shape_keys.key_blocks:
-                if obj.data.shape_keys.key_blocks[expression_name].value != weight:
-                    obj.data.shape_keys.key_blocks[expression_name].value = weight
+            if utils.object_has_shape_keys(obj):
+                if expression_name in obj.data.shape_keys.key_blocks:
+                    if obj.data.shape_keys.key_blocks[expression_name].value != weight:
+                        obj.data.shape_keys.key_blocks[expression_name].value = weight
 
 
 def set_actor_viseme_weight(objects, viseme_name, weight):
     global LINK_DATA
     if objects and LINK_DATA.preview_shape_keys:
         for obj in objects:
-            if obj.data.shape_keys and obj.data.shape_keys.key_blocks:
-                if viseme_name in obj.data.shape_keys.key_blocks:
-                    if obj.data.shape_keys.key_blocks[viseme_name].value != weight:
-                        obj.data.shape_keys.key_blocks[viseme_name].value = weight
+            if utils.object_has_shape_keys(obj):
+                if obj.data.shape_keys and obj.data.shape_keys.key_blocks:
+                    if viseme_name in obj.data.shape_keys.key_blocks:
+                        if obj.data.shape_keys.key_blocks[viseme_name].value != weight:
+                            obj.data.shape_keys.key_blocks[viseme_name].value = weight
 
 
 def ensure_current_frame(current_frame):
@@ -862,38 +883,6 @@ def get_datalink_rig_action(rig, motion_id=None, slotted=False):
     utils.safe_set_action(rig, action, slot=slot)
     action.use_fake_user = LINK_DATA.use_fake_user
     return action
-
-
-# TODO Not used
-def get_datalink_obj_actions(obj, motion_id=None):
-    prefs = vars.prefs()
-
-    if not motion_id:
-        motion_id = "DataLink"
-
-    name = obj.name
-
-    T = utils.get_slot_type_for(obj.data)
-    ob_name = rigutils.generate_action_name(name, "O", "", motion_id, LINK_DATA.motion_prefix)
-    data_name = rigutils.generate_action_name(name, T[0], "", motion_id, LINK_DATA.motion_prefix)
-
-    if ob_name in bpy.data.actions:
-        ob_action = bpy.data.actions[ob_name]
-    else:
-        ob_action = bpy.data.actions.new(ob_name)
-    utils.safe_set_action(obj, ob_action)
-    ob_action.use_fake_user = LINK_DATA.use_fake_user
-
-    data_action = ob_action
-    if not prefs.use_action_slots():
-        if data_name in bpy.data.actions:
-            data_action = bpy.data.actions[data_name]
-        else:
-            data_action = bpy.data.actions.new(data_name)
-        utils.safe_set_action(obj.data, data_action)
-        data_action.use_fake_user = LINK_DATA.use_fake_user
-
-    return ob_action, data_action
 
 
 def prep_pose_actor(actor: LinkActor, start_frame, end_frame):
@@ -1070,7 +1059,15 @@ def prep_pose_actor(actor: LinkActor, start_frame, end_frame):
                 #    - adv pair rigs now resets all pose bones.
                 BAKE_BONE_EXCLUSIONS = [
                     "thigh_ik.L", "thigh_ik.R", "thigh_parent.L", "thigh_parent.R",
-                    "upper_arm_ik.L", "upper_arm_ik.R", "upper_arm_parent.L", "upper_arm_parent.R"
+                    "upper_arm_ik.L", "upper_arm_ik.R", "upper_arm_parent.L", "upper_arm_parent.R",
+                    "facerig", "facerig2",
+                ]
+                BAKE_BONE_PREFIX_SUFFIX_EXCLUSIONS = [
+                    ("CTRL_", "_line"),
+                    ("CTRL_", "_box"),
+                    ("facerig", "name"),
+                    ("facerig", "groups"),
+                    ("facerig", "labels"),
                 ]
                 BAKE_BONE_LAYERS = [0,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,22,28]
                 SHOW_BONE_LAYERS = [ 23 ]
@@ -1087,11 +1084,20 @@ def prep_pose_actor(actor: LinkActor, start_frame, end_frame):
                         bone = pose_bone.bone
                         if bones.is_bone_in_collections(rig, bone, BAKE_BONE_COLLECTIONS,
                                                                    BAKE_BONE_GROUPS):
-                            if bone.name not in BAKE_BONE_EXCLUSIONS:
+                            exclude_bone = False
+                            for prefix, suffix in BAKE_BONE_PREFIX_SUFFIX_EXCLUSIONS:
+                                if not prefix or bone.name.startswith(prefix):
+                                    if not suffix or bone.name.endswith(suffix):
+                                        exclude_bone = True
+                                        break
+                            if bone.name in BAKE_BONE_EXCLUSIONS:
+                                exclude_bone = True
+                            if not exclude_bone:
                                 bone.hide = False
                                 if bones.can_unlock(pose_bone):
                                     bone.hide_select = False
                                 bones.select_bone(rig, bone, True)
+
             else:
                 if utils.object_mode_to(rig):
                     bone: bpy.types.Bone
@@ -1410,17 +1416,15 @@ def write_sequence_actions(actor: LinkActor, num_frames, start_frame):
                 utils.safe_set_action(obj.data.shape_keys, None)
 
             if rig_action:
-                rigutils.load_motion_set(rig, rig_action)
+                rigutils.load_motion_set(rig, rig_action, refactor_rotations=False)
                 rigutils.finalize_motion_import(actor.get_chr_cache(), rig, rig_action, actor.action_store_id,
                                                 overwrite=True)
 
         elif actor.get_type() == "LIGHT":
 
             light = actor.object
-            ob_action = utils.safe_get_action(light)
-            light_action = utils.safe_get_action(light.data)
-            ob_slot = utils.get_action_slot(ob_action, slot_type="OBJECT")
-            light_slot = utils.get_action_slot(light_action, slot_type="LIGHT")
+            ob_action, ob_slot = utils.safe_get_action_slot(light)
+            light_action, light_slot = utils.safe_get_action_slot(light.data)
             write_action_cache_curve(ob_action, actor.cache["transform"], "loc", "location", num_frames, "Location", slot=ob_slot, reduce=True)
             write_action_rotation_cache_curve(ob_action, actor.cache["transform"], "rot", light, num_frames, slot=ob_slot, reduce=True)
             write_action_cache_curve(ob_action, actor.cache["transform"], "sca", "scale", num_frames, "Scale", slot=ob_slot, reduce=True)
@@ -1440,10 +1444,8 @@ def write_sequence_actions(actor: LinkActor, num_frames, start_frame):
         elif actor.get_type() == "CAMERA":
 
             camera = actor.object
-            ob_action = utils.safe_get_action(camera)
-            cam_action = utils.safe_get_action(camera.data)
-            ob_slot = utils.get_action_slot(ob_action, slot_type="OBJECT")
-            cam_slot = utils.get_action_slot(cam_action, slot_type="CAMERA")
+            ob_action, ob_slot = utils.safe_get_action_slot(camera)
+            cam_action, cam_slot = utils.safe_get_action_slot(camera.data)
             write_action_cache_curve(ob_action, actor.cache["transform"], "loc", "location", num_frames, "Location", slot=ob_slot, reduce=True)
             write_action_rotation_cache_curve(ob_action, actor.cache["transform"], "rot", camera, num_frames, slot=ob_slot, reduce=True)
             write_action_cache_curve(ob_action, actor.cache["transform"], "sca", "scale", num_frames, "Scale", slot=ob_slot, reduce=True)
@@ -2329,7 +2331,7 @@ class LinkService():
     def get_actor_mesh_selection(self):
         selection = {}
         for obj in bpy.context.selected_objects:
-            if obj.type == "MESH" or obj.type == "ARMATURE":
+            if utils.object_exists_is_armature(obj) or utils.object_exists_is_mesh(obj):
                 actor = self.get_actor_from_object(obj)
                 chr_cache = actor.get_chr_cache()
                 selection.setdefault(chr_cache, {"meshes": [], "armatures": []})
@@ -2465,7 +2467,7 @@ class LinkService():
         objects = utils.get_selected_meshes(selection=LINK_DATA.sequence_selection)
         count = 0
         for obj in objects:
-            if obj.type == "MESH":
+            if utils.object_exists_is_mesh(obj):
                 if utils.get_prop(obj, "rl_mesh_modify"):
                     link_id = utils.get_prop(obj, "rl_link_id")
                     type = utils.get_prop(obj, "rl_type")
@@ -2511,7 +2513,7 @@ class LinkService():
         self.send_pose()
         count = 0
         for obj in objects:
-            if obj.type == "MESH":
+            if utils.object_exists_is_mesh(obj):
                 actor = self.get_actor_from_object(obj)
                 if actor:
                     obj_cache = actor.get_chr_cache().get_object_cache(obj)
@@ -2958,8 +2960,9 @@ class LinkService():
             character_type = actor_data.get("type")
             new_link_id = actor_data.get("new_link_id")
             new_name = actor_data.get("new_name")
+            confirm = actor_data.get("confirm")
             actor = LINK_DATA.find_sequence_actor(link_id)
-            if actor:
+            if actor and confirm:
                 if new_link_id:
                     actor.update_link_id(new_link_id)
                 if new_name:
@@ -2967,15 +2970,18 @@ class LinkService():
                 actor.set_id_tree(actor_data.get("bones"),
                                   actor_data.get("ids"),
                                   actor_data.get("id_tree"))
+            else:
+                LINK_DATA.remove_sequence_actor(link_id)
 
-        if request_type == "POSE":
-            self.send_pose()
-        elif request_type == "SEQUENCE":
-            self.send_sequence()
-        elif request_type == "REPLACE_MESH":
-            self.send_replace_mesh()
-        elif request_type == "MESH_MODIFY":
-            self.send_mesh_modify()
+        if LINK_DATA.sequence_actors:
+            if request_type == "POSE":
+                self.send_pose()
+            elif request_type == "SEQUENCE":
+                self.send_sequence()
+            elif request_type == "REPLACE_MESH":
+                self.send_replace_mesh()
+            elif request_type == "MESH_MODIFY":
+                self.send_mesh_modify()
         return
 
     def send_pose(self):
@@ -3309,7 +3315,7 @@ class LinkService():
             bpy.context.scene.eevee.use_ssr_refraction = True
         bpy.context.scene.eevee.bokeh_max_size = 32
         view_transform = prefs.lighting_use_look if utils.B400() else "Filmic"
-        colorspace.set_view_settings(view_transform, "Medium Contrast", 0, 0.75)
+        colorspace.set_view_settings(view_transform, "Medium High Contrast", 0, 0.75)
         if bpy.context.scene.cycles.transparent_max_bounces < 100:
             bpy.context.scene.cycles.transparent_max_bounces = 100
         view_space = utils.get_view_3d_space()
@@ -3931,7 +3937,9 @@ class LinkService():
         else:
             self.update_sequence(5, delta_frames)
 
-    def get_remote_file(self, remote_id, source_path, file_override=None):
+    def get_remote_file(self, remote_id: str, source_path: str, file_override=None):
+        if os.path.sep != "\\":
+            source_path = source_path.replace("\\", os.path.sep)
         if remote_id:
             remote_files_folder = get_unpacked_tar_file_folder(remote_id)
             if file_override:
@@ -3978,7 +3986,7 @@ class LinkService():
         utils.log_info(f"Receive Character Import: {name} / {link_id} / {fbx_path}")
 
         if not os.path.exists(fbx_path):
-            update_link_status(f"Invalid Import Path!")
+            update_link_status(f"Invalid Import!")
             return
 
         self.get_actors_frame_range(None, frame, start_frame, end_frame, current_frame,
@@ -4237,7 +4245,7 @@ class LinkService():
             incoming_motion_action = None
             motion_rig_action, motion_rig_slot = utils.safe_get_action_slot(motion_rig)
             use_slotted = prefs.use_action_slots()
-            motion_objects = utils.get_child_objects(motion_rig)
+            motion_mesh_objects = utils.get_child_objects(motion_rig, of_type="MESH")
             motion_id = rigutils.get_motion_id(motion_rig_action)
             utils.log_info(f"Replacing Actor Motion:")
             utils.log_indent()
@@ -4301,7 +4309,7 @@ class LinkService():
                         incoming_motion_action = rigutils.load_motion_set(actor_rig, motion_rig_action, move=True)
                     rigutils.update_avatar_rig(actor_rig)
 
-            for obj in motion_objects:
+            for obj in motion_mesh_objects:
                 utils.delete_mesh_object(obj)
             if motion_rig:
                 utils.delete_armature_object(motion_rig)
@@ -4406,9 +4414,11 @@ class LinkService():
             mss = utils.store_mode_selection_state()
             # remove old mesh modify
             remove = []
+            obj: bpy.types.Object = None
             for obj in bpy.data.objects:
                 if utils.get_prop(obj, "rl_mesh_modify") and utils.get_prop(obj, "rl_link_id") == link_id:
                     remove.append(obj)
+            rvs = utils.store_render_visibility_state(remove)
             for obj in remove:
                 utils.delete_object(obj)
             # import new mesh modify
@@ -4422,6 +4432,7 @@ class LinkService():
                 utils.set_prop(source, "rl_name", name)
                 utils.set_prop(source, "rl_type", character_type)
                 source.scale = (0.01, 0.01, 0.01)
+            utils.restore_render_visibility_state(rvs)
             utils.restore_mode_selection_state(mss)
 
     def receive_update_replace(self, data):
@@ -4525,7 +4536,7 @@ class LinkService():
                                         "name": obj.name,
                                         "object_id": obj_cache.object_id
                                     }
-                                if obj.type == "MESH":
+                                if utils.object_exists_is_mesh(obj):
                                     for mat in obj.data.materials:
                                         if chr_cache.count_material(mat) <= 1:
                                             mat_cache = chr_cache.get_material_cache(mat)
@@ -4536,8 +4547,8 @@ class LinkService():
                             obj_cache.delete()
 
                 to_delete = []
-                for child in rig.children:
-                    if child not in done and utils.object_exists_is_mesh(child):
+                for child in utils.get_child_meshes(rig):
+                    if child not in done:
                         done.append(child)
                         child_source_name = utils.strip_name(child.name)
                         if child_source_name in objects_to_replace_names:
@@ -4547,38 +4558,36 @@ class LinkService():
                                         "name": child.name,
                                         "object_id": obj_cache.object_id
                                     }
-                                if child.type == "MESH":
-                                    for mat in child.data.materials:
-                                        if chr_cache.count_material(mat) <= 1:
-                                            mat_cache = chr_cache.get_material_cache(mat)
-                                            if mat_cache:
-                                                mat_cache.invalidate()
-                                                mat_cache.delete()
+                                for mat in child.data.materials:
+                                    if chr_cache.count_material(mat) <= 1:
+                                        mat_cache = chr_cache.get_material_cache(mat)
+                                        if mat_cache:
+                                            mat_cache.invalidate()
+                                            mat_cache.delete()
                                 to_delete.append(child)
 
                 utils.delete_objects(to_delete, log=True)
 
                 # reparent the replacements to the actor rig
                 new_objects = []
-                for child in temp_rig.children:
-                    if utils.object_exists_is_mesh(child):
-                        new_objects.append(child)
-                        child.parent = rig
-                        mod = modifiers.get_armature_modifier(child, armature=rig)
-                        temp_obj_cache = temp_chr_cache.get_object_cache(child)
-                        new_obj_cache = chr_cache.add_object_cache(child, copy_from=temp_obj_cache)
-                        new_obj_cache.object = child
-                        # restore object names and object id's
-                        if temp_obj_cache.source_name in original_data:
-                            utils.force_object_name(child, original_data[temp_obj_cache.source_name]["name"])
-                            new_obj_cache.object_id = original_data[temp_obj_cache.source_name]["object_id"]
-                            utils.set_rl_id(child, new_obj_cache.object_id)
-                        for mat in child.data.materials:
-                            if utils.material_exists(mat):
-                                temp_mat_cache = temp_chr_cache.get_material_cache(mat)
-                                material_type = temp_mat_cache.material_type
-                                new_mat_cache = chr_cache.add_material_cache(mat, material_type, copy_from=temp_mat_cache)
-                                new_mat_cache.material = mat
+                for child in utils.get_child_meshes(temp_rig):
+                    new_objects.append(child)
+                    child.parent = rig
+                    mod = modifiers.get_armature_modifier(child, armature=rig)
+                    temp_obj_cache = temp_chr_cache.get_object_cache(child)
+                    new_obj_cache = chr_cache.add_object_cache(child, copy_from=temp_obj_cache)
+                    new_obj_cache.object = child
+                    # restore object names and object id's
+                    if temp_obj_cache.source_name in original_data:
+                        utils.force_object_name(child, original_data[temp_obj_cache.source_name]["name"])
+                        new_obj_cache.object_id = original_data[temp_obj_cache.source_name]["object_id"]
+                        utils.set_rl_id(child, new_obj_cache.object_id)
+                    for mat in child.data.materials:
+                        if utils.material_exists(mat):
+                            temp_mat_cache = temp_chr_cache.get_material_cache(mat)
+                            material_type = temp_mat_cache.material_type
+                            new_mat_cache = chr_cache.add_material_cache(mat, material_type, copy_from=temp_mat_cache)
+                            new_mat_cache.material = mat
 
                 # generate a new json_local file with the updated data
                 chr_json = chr_cache.get_json_data()

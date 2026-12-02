@@ -613,7 +613,7 @@ def decode_rlx_light(light_data, light: bpy.types.Object=None, container=None):
         rlx_cache.update_object(light)
 
     utils.safe_set_action(light, ob_action, slot=ob_slot)
-    utils.safe_set_action(light.data, light_action, light_slot)
+    utils.safe_set_action(light.data, light_action, slot=light_slot)
 
     light.location = loc
     utils.set_transform_rotation(light, rot)
@@ -892,7 +892,7 @@ def add_light_container():
         container = utils.get_active_object()
         container.name = "Lighting"
         utils.set_ccic_id(container)
-    children = utils.get_child_objects(container)
+    children = utils.get_child_objects(container, include_parent=False)
     for child in children:
         if utils.has_ccic_id(child) and child.type == "LIGHT":
             utils.delete_object_tree(child)
