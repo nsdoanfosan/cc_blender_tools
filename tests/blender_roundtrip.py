@@ -1,6 +1,7 @@
 """Blender-side entry point for run_blender_roundtrip.py."""
 import hashlib
 import json
+from collections import Counter
 from pathlib import Path
 import sys
 
@@ -12,7 +13,7 @@ def mesh_stats(meshes):
     return {
         "meshes": len(meshes),
         "vertices": sum(len(mesh.data.vertices) for mesh in meshes),
-        "shape_keys": sum(len(mesh.data.shape_keys.key_blocks) for mesh in meshes if mesh.data.shape_keys),
+        "morph_targets": sum(len(mesh.data.shape_keys.key_blocks) - 1 for mesh in meshes if mesh.data.shape_keys),
         "materials": len({slot.material for mesh in meshes for slot in mesh.material_slots if slot.material}),
     }
 
@@ -23,6 +24,19 @@ def digest(path):
         for block in iter(lambda: stream.read(1024 * 1024), b""):
             checksum.update(block)
         return checksum.digest()
+
+
+def morph_sets(meshes, utils):
+    result = Counter()
+    for mesh in meshes:
+        shapes = mesh.data.shape_keys
+        # FBX stores blend shapes, while Blender may also create a standalone
+        # reference key on a mesh that has no blend shapes to export.
+        names = []
+        if shapes:
+            names = sorted(key.name for key in shapes.key_blocks if key != shapes.reference_key)
+        result[(utils.strip_name(mesh.name), len(mesh.data.vertices), tuple(names))] += 1
+    return result
 
 
 def roundtrip(addon, source, output):
@@ -43,6 +57,8 @@ def roundtrip(addon, source, output):
     rig = cache.get_armature()
     meshes = [obj for obj in rig.children_recursive if obj.type == "MESH"]
     before = mesh_stats(meshes)
+    original_morphs = morph_sets(meshes, addon.utils)
+    source_keys = sum(len(obj.data.shape_keys.key_blocks) for obj in meshes if obj.data.shape_keys)
     assert before["meshes"] and before["vertices"] and len(rig.data.bones), before
     bone_names = set(rig.data.bones.keys())
     if before["materials"]:
@@ -62,10 +78,15 @@ def roundtrip(addon, source, output):
     received = set(bpy.data.objects) - existing
     imported_rig, = [obj for obj in received if obj.type == "ARMATURE"]
     assert set(imported_rig.data.bones.keys()) == bone_names, "Round-trip bone names differ"
-    after = mesh_stats([obj for obj in received if obj.type == "MESH"])
+    received_meshes = [obj for obj in received if obj.type == "MESH"]
+    after = mesh_stats(received_meshes)
+    assert morph_sets(received_meshes, addon.utils) == original_morphs, "Round-trip named morph targets differ by mesh"
     assert after == before, (before, after)
     report = {"blender": bpy.app.version_string, "addon": addon.bl_info["version"],
-              "generation": cache.generation, "bones": len(bone_names), **after}
+              "generation": cache.generation, "bones": len(bone_names),
+              "source_shape_keys": source_keys,
+              "shape_keys": sum(len(obj.data.shape_keys.key_blocks) for obj in received_meshes if obj.data.shape_keys),
+              **after}
     (output / "passed.json").write_text(json.dumps(report), encoding="utf-8")
     print("CC_ROUNDTRIP_PASS", json.dumps(report), flush=True)
 

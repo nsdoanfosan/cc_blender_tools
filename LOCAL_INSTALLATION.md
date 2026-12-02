@@ -39,7 +39,30 @@ python tests/run_blender_roundtrip.py 'D:\Exports\Example\Example.fbx' --blender
 For a differently named installation, pass `--module <installed-module-name>`.
 The command stages the character package in a temporary directory, imports it
 through CC/iC Tools, exports a new FBX and JSON, and reimports the FBX. It
-compares bone names and the mesh, vertex, shape key and material counts. A
+compares bone names, named morph targets per mesh, and the mesh, vertex and
+material counts. The receipt also includes Blender's reference key blocks,
+which can disappear on meshes with no morph targets when FBX is reimported. A
 supplied FBX key must match the output byte-for-byte. Success prints
 `CC_ROUNDTRIP_PASS` with counts. Failure returns a nonzero exit code. The
 factory session uses temporary preferences and the wrapper removes its files.
+
+### Native Data Link from the command line
+
+With the CC or iClone Data Link service listening on localhost port 9333, use
+the matching host to check the sender, Blender and both installed plug-in versions.
+
+```powershell
+$blender = 'C:\Program Files\Blender Foundation\Blender 5.2\blender.exe'
+& $blender --factory-startup --background --python-exit-code 1 --python tests/blender_stock_link.py -- --host cc
+```
+
+For a character transfer, start the receiver with the exact sender avatar name
+and a new output directory. After `CC_DATALINK_CONNECTED`, send that avatar
+from the host using its normal Data Link send command. The receiver waits up to
+five minutes for the native character packet, checks the imported armature and
+geometry, and prints `CC_DATALINK_PASS` with the FBX path and counts. The
+package remains in the supplied directory, including partial output on failure.
+
+```powershell
+& $blender --factory-startup --background --python-exit-code 1 --python tests/blender_stock_link.py -- --host iclone --receive 'Example Avatar' --output 'D:\Exports\NewLinkTest'
+```
