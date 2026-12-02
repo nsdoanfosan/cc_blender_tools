@@ -959,7 +959,7 @@ def restore_armature_settings(rig, visibility, include_pose=False, include_selec
     rig.show_in_front = visibility["show_in_front"]
     rig.display_type = visibility["display_type"]
     rig.data.pose_position = visibility["pose_position"]
-    utils.safe_set_action(rig, visibility["action"], slot=visibility["slot"])
+    utils.safe_set_action(rig, visibility["action"], slot=visibility["slot"], exact_slot=True)
     rig.location = visibility["location"]
 
     if include_pose:

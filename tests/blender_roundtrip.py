@@ -61,6 +61,8 @@ def roundtrip(addon, source, output):
     source_keys = sum(len(obj.data.shape_keys.key_blocks) for obj in meshes if obj.data.shape_keys)
     assert before["meshes"] and before["vertices"] and len(rig.data.bones), before
     bone_names = set(rig.data.bones.keys())
+    animated_ids = [rig, *(obj.data.shape_keys for obj in meshes if obj.data.shape_keys)]
+    bindings = {owner: addon.utils.safe_get_action_slot(owner) for owner in animated_ids}
     if before["materials"]:
         assert any(node.type == "GROUP" for mesh in meshes for slot in mesh.material_slots
                    if slot.material and slot.material.node_tree for node in slot.material.node_tree.nodes), \
@@ -69,6 +71,8 @@ def roundtrip(addon, source, output):
     fbx = output / "Roundtrip.fbx"
     assert bpy.ops.cc3.exporter(param="EXPORT_CC3", filepath=str(fbx), link_id_override=link_id,
                                 include_selected=False, include_anim=False, include_textures=False) == {"FINISHED"}
+    for owner, previous in bindings.items():
+        assert addon.utils.safe_get_action_slot(owner) == previous, f"Export changed the action/slot of {owner.name}"
     metadata = json.loads(fbx.with_suffix(".json").read_text(encoding="utf-8-sig"))
     assert metadata["Roundtrip"]["Object"]["Roundtrip"]["Meshes"], "Export JSON has no meshes"
     if source.with_suffix(".fbxkey").is_file():

@@ -2192,11 +2192,8 @@ def find_action_slot(action, slot_type=None, slot_name=None, slot_id=None):
     return None
 
 
-def get_slot_type_for(obj: bpy.types.Object):
-    try:
-        return obj.animation_data.action_slot.target_id_type
-    except:
-        return "OBJECT"
+def get_slot_type_for(obj: bpy.types.ID):
+    return getattr(obj, "id_type", "OBJECT")
 
 
 def set_action_slot(obj, action, slot=None, create=False):
@@ -2238,7 +2235,7 @@ def safe_get_action_slot(obj) -> bpy.types.Action:
     return None, None
 
 
-def safe_set_action(obj, action, slot=None, create=True, create_slot=False):
+def safe_set_action(obj, action, slot=None, create=True, create_slot=False, exact_slot=False):
     result = False
     if obj:
         try:
@@ -2246,7 +2243,13 @@ def safe_set_action(obj, action, slot=None, create=True, create_slot=False):
                 obj.animation_data_create()
             if obj.animation_data:
                 obj.animation_data.action = action
-                result = set_action_slot(obj, action, slot=slot, create=create_slot)
+                if exact_slot and action and B440():
+                    # An action can be assigned with no channel slot. Restore
+                    # that binding as captured before the export.
+                    obj.animation_data.action_slot = slot
+                    result = True
+                else:
+                    result = set_action_slot(obj, action, slot=slot, create=create_slot)
         except Exception as e:
             action_name = action.name if action else "None"
             log_error(f"Unable to set action {action_name} to {obj.name}", e)
@@ -2778,13 +2781,13 @@ def restore_object_state(obj_state):
                             obj.material_slots[i].material = mat
                     if "action" in state:
                         action, slot = state["action"]
-                        safe_set_action(obj.data.shape_keys, action, slot=slot)
+                        safe_set_action(obj.data.shape_keys, action, slot=slot, exact_slot=True)
                 elif obj.type == "ARMATURE":
                     if restore_name:
                         force_armature_name(obj.data, state["names"][1])
                     if "action" in state:
                         action, slot = state["action"]
-                        safe_set_action(obj, action, slot=slot)
+                        safe_set_action(obj, action, slot=slot, exact_slot=True)
         elif type(item) is bpy.types.Material:
             mat: bpy.types.Material = item
             if material_exists(mat):
